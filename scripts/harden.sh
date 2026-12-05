@@ -15,7 +15,7 @@
 #
 # The script does not call a scanner — nothing is installed here to run one — so it promises no CVE count. What it
 # promises is a gate: the new image is kept only if the server binary still runs, the decoders are still where the
-# engine looks, and the Python the in-container checkpoint download needs still imports.
+# engine looks, and the Python verifier for the local checkpoint still runs.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 source ./scripts/config.sh
@@ -25,7 +25,7 @@ docker image inspect "$IMAGE" >/dev/null 2>&1 || die "image $IMAGE missing, run 
   die "$IMAGE has no kernel set: it cannot serve, so it is not worth hardening"
 
 # What goes. Every name here was checked against the image TensorFold v1.2.7 builds: they are there, and nothing in
-# /opt/tensorfold, the engine's dlopen list or the container-side `hf download` path reads them.
+# /opt/tensorfold or the local checkpoint verifier needs them.
 APT_PURGE="${APT_PURGE:-linux-libc-dev nsight-compute-* nsight-systems-cli-* python3-pip python3-setuptools python3-pip-whl python3-setuptools-whl}"
 APT_UPGRADE="${APT_UPGRADE:-0}"           # 1: apt-get upgrade (unspecified updates: fewer CVEs, less reproducible image)
 PIP_UPGRADE="${PIP_UPGRADE:-}"            # specs for pip install --upgrade, e.g. "urllib3==2.8.0"; empty installs nothing
@@ -34,9 +34,8 @@ NSIGHT_GLOBS="${NSIGHT_GLOBS:-/usr/local/cuda-*/NsightSystems-cli-* /usr/local/c
 OUT="${HARDEN_IMAGE:-${IMAGE}-hardened-$(printf '%s|%s|%s|%s' "$APT_PURGE" "$APT_UPGRADE" "$PIP_UPGRADE" "$PIP_UNINSTALL" | sha256sum | cut -c1-12)}"
 HARDEN_HASH=$(sha256sum "$(readlink -f "$0")" | cut -c1-12)
 
-# The gate. `tensorfold-native --help` proves the binary still loads its libraries; the imports are what
-# scripts/prepare.sh needs when it downloads a checkpoint from inside the container (no `hf` on the host);
-# autoremove is what historically took python3-yaml away, and yaml is what the download path imports.
+# Check the binary, decoders, and the same isolated Python verifier that prepare.sh runs in the image.
+# Check yaml separately: apt-get autoremove used to remove it from this base.
 CHECKS='
 set -e
 test -x /opt/tensorfold/native/bin/tensorfold-native
@@ -47,8 +46,8 @@ for lib in /opt/tensorfold/lib/libturbojpeg.so.0 /opt/tensorfold/lib/libwebpdeco
 # the decoders behind the two opt-ins are only in an image built after they landed; say so rather than fail for them
 for opt in /opt/tensorfold/lib/libpdfium.so /opt/tensorfold/libexec/tfvideo/libtfvideo.so; do
   [ -f "$opt" ] || echo "  note: $opt is not in this image, so PDF=1/VIDEO=1 need scripts/prepare.sh first"; done
-python3 -c "import yaml, requests, filelock, fsspec, packaging, huggingface_hub"
-command -v hf >/dev/null
+python3 -c "import yaml"
+python3 -I - --help >/dev/null
 '
 
 log "Hardening $IMAGE as $OUT"
@@ -83,8 +82,8 @@ RUN set -eux; \
 DOCKERFILE
 
 log "Checking the hardened image still boots what this recipe runs"
-if ! docker run --rm --network none --entrypoint bash "$OUT" -c "$CHECKS"; then
-  docker run --rm --network none --entrypoint bash "$OUT" -x -c "$CHECKS" 2>&1 | tail -6 || true
+if ! docker run --rm -i --network none --entrypoint bash "$OUT" -c "$CHECKS" < scripts/check_qwen4.py; then
+  docker run --rm -i --network none --entrypoint bash "$OUT" -x -c "$CHECKS" < scripts/check_qwen4.py 2>&1 | tail -6 || true
   docker rmi -f "$OUT" >/dev/null 2>&1 || true
   die "$OUT failed the boot check and was removed; $IMAGE is untouched, so ./start.sh still serves"
 fi

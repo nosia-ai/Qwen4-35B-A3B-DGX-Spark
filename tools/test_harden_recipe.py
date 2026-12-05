@@ -103,9 +103,9 @@ check(
     ([] if "tensorfold-native --help" in gate else ["the gate does not run tensorfold-native"])
     + ([] if "serve --help" in gate else ["the gate does not check the serve subcommand"])
     + ([] if "libturbojpeg" in gate and "libwebpdecoder" in gate and "libtfgrammar" in gate else ["the gate does not check the libraries the engine dlopens"])
-    + ([] if re.search(r"import [^\"]*huggingface_hub", gate) else ["the gate does not check the Python the in-container download needs"])
-    + ([] if "import yaml" in gate or re.search(r"import [^\"]*yaml", gate) else ["the gate does not check yaml (the autoremove gotcha)"])
-    + ([] if "command -v hf" in gate else ["the gate does not check the hf CLI"]),
+    + ([] if "python3 -I - --help" in gate and '< scripts/check_qwen4.py' in HARDEN
+       else ["the gate does not exercise the local checkpoint verifier in the image"])
+    + ([] if "import yaml" in gate else ["the gate does not check yaml after autoremove"]),
 )
 
 # ---- the README does not promise a CVE count -------------------------------------------------------

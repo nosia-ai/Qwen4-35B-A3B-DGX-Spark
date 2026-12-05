@@ -17,7 +17,7 @@
 
 <!--
 
-    Add the list of issues related to this PR from the [issue tracker](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold/issues).
+    Add the issue numbers related to this PR.
     Indicate which of these issues are resolved or fixed by this PR, like #XXXX, where XXXX is the issue number.
 
 -->
@@ -34,9 +34,9 @@
       * `python3 -m py_compile tools/*.py`
       * `shellcheck start.sh stop.sh scripts/*.sh` if available
       * `scripts/prepare.sh` (a patch change rebuilds the image; every patch must apply
-        with `patch -p0` against TensorFold's site-packages)
+         with `git apply` against the pinned TensorFold source)
       * an actual launch, plus
-        `docker logs qwen38-flash-next-tf 2>&1 | grep -E "startup estimate|serving"`
+         `docker logs qwen4-35b-a3b-tf 2>&1 | grep -E "streams at once|serving"`
       * `tools/bench.py`, `tools/needle.py`, `tools/toolcheck.py` against the running server
       * if behavior changed, the measured numbers with the new settings, stating
         which configuration they came from (see README "Performance")
@@ -65,5 +65,5 @@
 - [ ] My change is reproducible and verified (script syntax check, `scripts/prepare.sh`, a launch, or a re-measurement).
 - [ ] A patch change keeps every reply byte-identical, and I said how I checked it.
 - [ ] I updated the README and/or `scripts/config.sh` if a setting, default, or measured number changed.
-- [ ] If my change affects memory, I checked the startup estimate still fits the budget at the default 5 x 262,144 int8 setting.
+- [ ] If my change affects memory, I checked the startup estimate still fits the budget at the default 2 × 1,048,576 tokens with FP8 KV.
 - [ ] Defaults in `scripts/config.sh` still work out of the box; a new setting has a sane fallback like the existing ones.

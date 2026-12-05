@@ -1,5 +1,7 @@
 # Expert Panel Agreement & Optimization Plan: Qwen3.8-Flash-Next on Single DGX Spark (GB10)
 
+> Historical Qwen3.8 tuning plan. For the supported model and launch settings, see the [Qwen4 recipe](qwen4-fp8.md).
+
 **Date**: 2026-11-29  
 **Panel**: Gemini (Chair / Manager & Reviewer), Codex (CUDA / PTX / Microarchitecture), Claude Mythos 5.2 (Inference Stack / Speculative Decoding / Execution Worker)  
 **Target Stack**: TensorFold v1.2.7 (`93a2e93`) Zig + CUDA native engine (`tensorfold-native`) serving `nvidia/Qwen3.8-Flash-Next-FP4-Local` on a single NVIDIA GB10 (Blackwell `sm_121a`, 48 SMs, 128 GiB unified LPDDR5X, 273 GB/s peak bandwidth).

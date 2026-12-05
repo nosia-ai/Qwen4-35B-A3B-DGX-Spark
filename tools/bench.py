@@ -5,7 +5,7 @@ Every prompt is fresh random prose (a new seed per run), so the prompt cache nev
 opening, which every prompt shares (44 tokens on v1.1.4), and each prompt looks up n-gram rows it has not touched before.
 Reports the server's own prefill seconds, the prefill rate over the tokens it did prefill (prompt minus cached), and decode tokens/s.
 
-Usage: tools/bench.py [label]      (API_URL, default http://127.0.0.1:$PORT with PORT 8888; DECODE_ONLY=1 skips prefill)
+Usage: tools/bench.py [label]      (API_URL / PORT / MODEL / API_KEY as in client.py; DECODE_ONLY=1 skips prefill)
 """
 import json
 import os
@@ -16,7 +16,9 @@ import time
 import urllib.error
 import urllib.request
 
-API_URL = os.environ.get("API_URL", "http://127.0.0.1:" + os.environ.get("PORT", "8888")).rstrip("/")
+import client
+
+API_URL = client.base_url()
 URL = API_URL + "/v1/chat/completions"
 WORDS = ("time year people way day man thing woman life child world school state family student group country "
          "problem hand part place case week company system program question work government number night point "
@@ -64,11 +66,15 @@ def prefilled(r: dict) -> int:
 
 
 def run(prompt: str, max_tokens: int, temperature=None) -> dict:
-    body = {"model": os.environ.get("MODEL", "Qwen3.8-Flash-Next"), "stream": True, "max_tokens": max_tokens,
+    try:
+        model = client.model_id(API_URL)
+    except client.ApiError as exc:
+        sys.exit(str(exc))
+    body = {"model": model, "stream": True, "max_tokens": max_tokens,
             "stream_options": {"include_usage": True}, "messages": [{"role": "user", "content": prompt}]}
     if temperature is not None:
         body["temperature"] = temperature
-    req = urllib.request.Request(URL, json.dumps(body).encode(), {"Content-Type": "application/json"})
+    req = client.json_request(URL, body)
     start, first, tf, usage = time.time(), None, {}, {}
     for line in open_url(req, 3600):
         line = line.decode().strip()
@@ -95,6 +101,7 @@ def normalize(tf: dict, usage: dict, ttft: float) -> dict:
         cached = tf.get("cached")
     return {"prompt_tokens": usage.get("prompt_tokens", tf.get("prompt_tokens")),
             "completion_tokens": usage.get("completion_tokens", tf.get("completion_tokens")),
+            "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
             "cached": cached,
             "prefill_s": pick("prefill_seconds", "prefill_s"),
             "decode_tps": pick("tokens_per_second", "decode_tps"),

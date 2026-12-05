@@ -2,7 +2,7 @@
 # Stop the server that ./start.sh started and remove its container, freeing its GPU memory. The server gets
 # STOP_TIMEOUT seconds (default 30) to shut down; requests still running are cut off (it does not drain them), so
 # stop.sh says when there are any.
-# Usage: ./stop.sh      Env: CONTAINER_NAME, PORT (see scripts/config.sh), STOP_TIMEOUT
+# Usage: ./stop.sh stops Qwen4. Env: CONTAINER_NAME, PORT (default 8888), STOP_TIMEOUT
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 source ./scripts/config.sh

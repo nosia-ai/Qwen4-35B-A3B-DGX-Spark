@@ -24,7 +24,7 @@ LAYOUTS = {
         {"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}],
          "tensorfold": {"prefill_seconds": 2.0, "tokens_per_second": 50.0, "seconds": 0.32, "time_to_first_token": 2.1}},
         {"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 16, "total_tokens": 1016,
-                                  "prompt_tokens_details": {"cached_tokens": 0}}},
+                                   "prompt_tokens_details": {"cached_tokens": 0}, "completion_tokens_details": {"reasoning_tokens": 4}}},
     ],
     "0.6.x": [
         {"choices": [{"index": 0, "delta": {"content": "hi"}}]},
@@ -46,10 +46,38 @@ LAYOUTS = {
 }
 
 
-def serve(chunks):
+def serve(chunks, requests_per_post=1, running=0, api_key=None):
     class Handler(http.server.BaseHTTPRequestHandler):
+        def authorized(self):
+            if api_key is None or self.headers.get("Authorization") == f"Bearer {api_key}":
+                return True
+            self.send_error(401, "missing bearer token")
+            return False
+
+        def do_GET(self):
+            if not self.authorized():
+                return
+            if self.path == "/v1/load":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"instance": "bench", "running": running, "waiting": 0, "lanes": 2,
+                                             "requests_started": self.server.requests_started}).encode())
+                return
+            if self.path != "/v1/models":
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"data":[{"id":"Qwen4-35B-A3B-FP8"}]}')
+
         def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if not self.authorized():
+                return
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if body.get("model") != (os.environ.get("MODEL") or "Qwen4-35B-A3B-FP8"):
+                self.send_error(400, "unknown model id")
+                return
+            self.server.requests_started += requests_per_post
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -61,6 +89,7 @@ def serve(chunks):
             pass
 
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    server.requests_started = 0
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -83,6 +112,7 @@ def main() -> int:
         finally:
             server.shutdown()
     failures += prefill_pass()
+    failures += isolated_decode()
     return 1 if failures else 0
 
 
@@ -102,6 +132,33 @@ def prefill_pass() -> int:
         if ok:   # 1,000 prompt tokens, 44 cached, 2.0 s: (1000 - 44) / 2.0 = 478 tok/s
             good = good and " 478 tok/s" in out
         print(("ok  " if good else "FAIL") + f" bench_streams prefill, {name}: " + (out.strip().splitlines() or ["no output"])[-1][:120])
+        failures += not good
+    return failures
+
+
+def isolated_decode() -> int:
+    failures = 0
+    key = "test-bench-key"
+    for increment, tokens, running, expected in ((1, 16, 0, "2 isolated requests, 2 lanes"),
+                                                 (2, 16, 0, "other requests"),
+                                                 (1, 256, 0, "generated 16"),
+                                                 (1, 16, 1, "idle server")):
+        server = serve(LAYOUTS["1.0.0"], requests_per_post=increment, running=running, api_key=key)
+        try:
+            run = subprocess.run([sys.executable, str(Path(__file__).with_name("bench_streams.py")),
+                                  f"http://127.0.0.1:{server.server_port}", "--isolated", "--tokens", str(tokens),
+                                  "--reps", "2"], capture_output=True, text=True, timeout=30,
+                                 env={**os.environ, "API_KEY": key})
+        finally:
+            server.shutdown()
+        output = run.stdout + run.stderr
+        ok = increment == 1 and tokens == 16 and running == 0
+        good = (run.returncode == 0) == ok and expected in output
+        if running:
+            good = good and server.requests_started == 0
+        if ok:
+            good = good and all(s in output for s in ("end-to-end", "16 tok", "50.0", "8/32 reasoning"))
+        print(("ok  " if good else "FAIL") + f" isolated decode: {expected}" + ("" if good else f": {output.strip()[:160]}"))
         failures += not good
     return failures
 

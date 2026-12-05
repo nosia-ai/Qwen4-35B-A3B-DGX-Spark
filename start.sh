@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
-# Serve Qwen3.8 Flash Next (NVIDIA's QAD FP4 checkpoint; azampatti's INT4-AutoRound is refused: this engine has no INT4 path) with TensorFold's Zig engine on one DGX Spark:
-# runs scripts/prepare.sh when the image or the checkpoint is not ready, launches tensorfold-native serve on port
-# 8888, waits until the OpenAI API answers, then runs a smoke test. Stop it with ./stop.sh.
+# Serve Qwen4-35B-A3B-FP8 with TensorFold's native CUDA engine on one DGX Spark.
+# Runs scripts/prepare.sh when needed, waits for the OpenAI API on port 8888, then sends a chat request.
 #
 # Usage: ./start.sh [restart] [extra tensorfold-native serve args]
-#   ./start.sh                         # up to 5 requests at once, a 262,144-token window, fp8 KV, images, MTP drafts
+#   ./start.sh                         # two 1,048,576-token windows, FP8 KV, MXFP8 projections, vision and MTP
+#   PARALLEL=auto ./start.sh           # let TensorFold admit up to eight streams that fit
 #   ./start.sh restart                 # stop, then start again; the new arguments are checked before stopping
+#   QWEN4_PROFILE=nvfp4-1m ./start.sh restart  # opt in to in-memory 4-bit requantization of the local FP8 weights
+#   QWEN4_PROFILE=dflash2-1m ./start.sh restart # same NVFP4 target with the pinned local DFlash2 drafter
 #   ./start.sh restart --parallel 2 --context 131072
 #   CONTEXT=131072 ./start.sh restart  # a shorter window leaves more of the KV pool to the other streams
-#   DRAFTS=0 ./start.sh restart        # no MTP drafts (--no-drafts)
+#   DRAFTS=0 ./start.sh restart        # disable speculative decoding (--no-drafts)
 #   DRY_RUN=1 ./start.sh               # print the docker command and exit
 # Extra arguments go to tensorfold-native serve after the defaults, so they win.
 # Settings, from the environment or ./.env (scripts/config.sh):
 #   serving  CONTEXT, PARALLEL, MAX_TOKENS, THINKING, DRAFTS, TEMPERATURE, TOP_P, TOP_K, SERVED_NAME, HOST, PORT
-#   files    CHECKPOINT (nvfp4; int4 is refused), MODEL_ID, MODEL_REVISION, HF_CACHE, KERNEL_CACHE, STATE_DIR
+#   files    MODEL_DIR (local official Qwen4 checkpoint), DFLASH2_DIR (optional local drafter), KERNEL_CACHE, STATE_DIR
 #   vision   VISION (0|1), VISION_URLS (0|1, public https media), PDF (0|1, PDF document parts through the engine's PDFium),
 #            VIDEO (0|1, video parts; puts the image's libtfvideo.so, FFmpeg 9.0.2, on the loader's path)
-#   ablit    ABLIT=1 serves NVIDIA's FP4 with the Keys house-qsa abliteration overlay (gated; needs an HF token); 0 is stock (default)
 #   image    IMAGE, TF_REPO, TF_REF, ZIG_VERSION, BASE_IMAGE, GHCR_IMAGE, CONTAINER_NAME
 #   setup    PREPARE (auto | 1 | 0), PULL, FOREGROUND=1, WAIT_TIMEOUT, DRY_RUN=1, MEM_NEED_GIB, MEM_CHECK=0
 #   engine   every TENSORFOLD_* and TF_FLASHNEXT_* variable goes into the container
@@ -32,22 +33,28 @@ case "${1:-}" in
   restart) MODE=restart; shift ;;
   help) usage; exit 0 ;;
 esac
-for arg in "$@"; do [[ "$arg" == -h || "$arg" == --help ]] && { usage; exit 0; }; done
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help) usage; exit 0 ;;
+    --no-drafts) export DRAFTS=0; DRAFT_KIND=off ;;
+  esac
+done
 
-[[ "$CONTEXT" =~ ^[1-9][0-9]*$ && "$CONTEXT" -le 1048576 ]] || die "CONTEXT is a token count up to 1048576, not $CONTEXT"
-[[ "$PARALLEL" =~ ^([1-9]|1[0-6])$ ]] || die "PARALLEL is 1 to 16, not $PARALLEL"
+valid_context() { [[ "$1" =~ ^[1-9][0-9]{0,6}$ ]] && (( $1 <= CONTEXT_LIMIT )); }
+valid_context "$CONTEXT" || die "CONTEXT must be 1 to $CONTEXT_LIMIT for $MODEL_ID, not $CONTEXT"
+valid_parallel() { [[ "$1" =~ ^([1-9]|1[0-6])$ || "${1,,}" == auto ]]; }
+valid_parallel "$PARALLEL" || die "PARALLEL is 1 to 16 or auto, not $PARALLEL"
 [[ "$MAX_TOKENS" =~ ^[1-9][0-9]*$ ]] || die "MAX_TOKENS is a token count, not $MAX_TOKENS"
 for v in THINKING DRAFTS VISION VISION_URLS PDF VIDEO; do [[ "${!v}" =~ ^[01]$ ]] || die "$v is 0 or 1, not ${!v}"; done
 [[ "$PDF" != 1 || "$VISION" == 1 ]] || die "PDF=1 renders pages through the vision path: start it with VISION=1 (the default)"
 [[ "$VIDEO" != 1 || "$VISION" == 1 ]] || die "VIDEO=1 decodes through the vision path: start it with VISION=1 (the default)"
-[[ "$CHECKPOINT" != int4 ]] || die "CHECKPOINT=int4 is not served by this build: TensorFold 1.2.7's Flash Next CUDA engine has no INT4 path (use CHECKPOINT=nvfp4, the default; issue #98)"
-(( CONTEXT <= 262144 )) || die "CONTEXT=$CONTEXT is past 262,144: TensorFold 1.2.7's Flash Next engine has no YaRN extension"
 DRY=0; [[ "${DRY_RUN:-0}" == 1 ]] && DRY=1
 
 SERVE_ARGS=(--context "$CONTEXT" --parallel "$PARALLEL" --max-tokens "$MAX_TOKENS"
             --temperature "$TEMPERATURE" --top-p "$TOP_P" --top-k "$TOP_K")
 if [[ "$THINKING" == 1 ]]; then SERVE_ARGS+=(--thinking); else SERVE_ARGS+=(--no-thinking); fi
 [[ "$DRAFTS" == 1 ]] || SERVE_ARGS+=(--no-drafts)
+[[ "$DRAFT_KIND" != DFlash2 ]] || SERVE_ARGS+=(--drafter /drafter)
 [[ "$KV_DTYPE" =~ ^(bf16|fp8)$ ]] || die "KV_DTYPE is bf16 or fp8, not $KV_DTYPE"
 SERVE_ARGS+=(--kv-cache "$KV_DTYPE")
 [[ "$MAX_VIDEOS" =~ ^[0-9]+$ ]] || die "MAX_VIDEOS is a count, not $MAX_VIDEOS"
@@ -63,7 +70,7 @@ if [[ "$VISION" == 1 ]]; then
 fi
 USER_ARGS=("$@")
 arg_value() {
-  local flag=$1 value="" i
+  local flag=$1 value=${2:-} i
   local -a all=("${SERVE_ARGS[@]}" "${USER_ARGS[@]}")
   for (( i = 0; i < ${#all[@]}; i++ )); do
     case "${all[i]}" in
@@ -73,6 +80,14 @@ arg_value() {
   done
   echo "$value"
 }
+effective_context=$(arg_value --context)
+valid_context "$effective_context" || die "--context must be 1 to $CONTEXT_LIMIT for $MODEL_ID, not $effective_context"
+effective_parallel=$(arg_value --parallel)
+valid_parallel "$effective_parallel" || die "--parallel must be 1 to 16 or auto"
+KV_DTYPE=$(arg_value --kv-cache)
+[[ "$KV_DTYPE" =~ ^(bf16|fp8)$ ]] || die "--kv-cache must be bf16 or fp8"
+PORT=$(arg_value --port "$PORT")
+[[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( PORT <= 65535 )) || die "port must be 1 to 65535, not $PORT"
 API_HOST="$HOST"; [[ "$HOST" == 0.0.0.0 || "$HOST" == "::" ]] && API_HOST=127.0.0.1
 [[ "$API_HOST" == *:* ]] && API_HOST="[$API_HOST]"
 URL="http://$API_HOST:$PORT"
@@ -88,11 +103,13 @@ B=$'\033[1m'; M=$'\033[1;35m'; G=$'\033[1;32m'; D=$'\033[2m'; R=$'\033[0m'
 source ./scripts/banner.sh
 echo
 banner
+streams_label="$effective_parallel at once"
+[[ "${effective_parallel,,}" != auto ]] || streams_label="up to 8 streams (auto)"
 printf '\n%s  Mia'"'"'s TensorFold Start Script%s\n' "$M" "$R"
-printf '%s  %s · %s at once · %s-token window · %s KV · vision %s · drafts %s · port %s%s\n\n' "$D" "$MODEL_ID$( [[ "$ABLIT" == 1 ]] && echo ' + ablit')" \
-  "$(arg_value --parallel)" "$(arg_value --context)" "$KV_DTYPE" \
+printf '%s  %s · %s · %s-token window · %s KV · vision %s · drafts %s · port %s%s\n\n' "$D" "$MODEL_ID" \
+  "$streams_label" "$effective_context" "$KV_DTYPE" \
   "$( [[ "$VISION" == 1 ]] && echo on || echo off)" \
-  "$( [[ "$DRAFTS" == 1 ]] && echo MTP || echo off)" "$PORT" "$R"
+  "$DRAFT_KIND" "$PORT" "$R"
 STEPS=5
 step() { printf '%s[%s/%s]%s %s%s%s\n' "$M" "$1" "$STEPS" "$R" "$B" "$2" "$R"; }
 
@@ -103,20 +120,27 @@ flock -n 8 || die "another ./start.sh is already running; wait for it to finish"
 (( DRY )) && log "DRY_RUN=1: printing the docker command; nothing is stopped or started"
 
 if (( ! DRY )) && [[ "$MODE" == start ]] && running; then
-  log "$CONTAINER_NAME is already running (model: $(served_name || echo "not answering yet"), port $PORT): nothing to do."
+  live_model=$(served_name) || die "$CONTAINER_NAME is running but no model answers at $URL/v1/models. Check docker logs $CONTAINER_NAME; use ./start.sh restart to apply a changed port."
+  log "$CONTAINER_NAME is already running (model: $live_model, port $PORT): nothing to do."
   log "Use ./start.sh restart to restart it, or ./stop.sh to stop it."
   exit 0
 fi
 
 step 1 "Setup: image and checkpoint"
+source ./scripts/qwen4-model.sh
+prepared_now=0
+if [[ ! -s "$MODEL_DIR/config.json" && $DRY -eq 0 ]]; then
+  die "missing or empty $MODEL_DIR/config.json; check MODEL_DIR or finish the download; no server was stopped"
+fi
 if [[ "${PREPARE:-auto}" == 1 || ( "${PREPARE:-auto}" != 0 && "$(prepared_state 2>/dev/null)" != "$(cat "$PREPARED_MARKER" 2>/dev/null)" ) ]]; then
   if (( DRY )); then log "DRY_RUN: scripts/prepare.sh would run now"
   else
     log "Not ready yet: running scripts/prepare.sh"
     ./scripts/prepare.sh
+    prepared_now=1
   fi
 else
-  log "Ready: $IMAGE (patches $(image_hash)) and $MODEL_ID"
+  log "Using local $IMAGE (patches $(image_hash)) for $MODEL_ID"
 fi
 why="scripts/prepare.sh did not"; [[ "${PREPARE:-auto}" == 0 ]] && why="PREPARE=0 skipped scripts/prepare.sh, which would"
 (( DRY )) && why="DRY_RUN: scripts/prepare.sh would"
@@ -126,13 +150,21 @@ docker image inspect "$IMAGE" >/dev/null 2>&1 || { have_image=0; missing "image 
 if (( have_image )); then
   kernels=$(docker image inspect -f '{{index .Config.Labels "tf.kernels"}}' "$IMAGE" 2>/dev/null || true)
   [[ "$kernels" == embedded ]] || missing "$IMAGE is not an image of this recipe (tf.kernels=${kernels:-?}): scripts/prepare.sh --rebuild"
+  geometry=$(docker image inspect -f '{{with index .Config.Labels "tf.geometry"}}{{.}}{{end}}' "$IMAGE")
+  [[ "$geometry" == "$GEOMETRY" ]] || missing "$IMAGE was not built for the $GEOMETRY geometry"
+  image_profile=$(docker image inspect -f '{{with index .Config.Labels "tf.qwen4.profile"}}{{.}}{{end}}' "$IMAGE")
+  # Reference images built before the optional NVFP4 profile have no profile label.
+  [[ "${image_profile:-fast-1m}" == "$QWEN4_PROFILE" ]] ||
+    missing "$IMAGE: image profile ${image_profile:-fast-1m} does not match QWEN4_PROFILE=$QWEN4_PROFILE"
 fi
 KCACHE=$(docker image inspect -f '{{index .Config.Labels "tf.patches"}}' "$IMAGE" 2>/dev/null || true)
 [[ "$KCACHE" =~ ^[0-9a-f]{12}$ ]] || KCACHE=$(image_hash)
-rev=$(snapshot_rev)
-sub=$(model_sub)
-if [[ ! -f "$HF_CACHE/$sub/config.json" ]]; then missing "$MODEL_ID @ ${rev:0:8} not in $HF_CACHE ($sub): $why download it"; fi
-MODEL_ARG="/root/.cache/huggingface/$sub"
+if (( ! have_image )); then   # dry-run before the image has been built
+  python3 -I scripts/check_qwen4.py "$MODEL_DIR" || missing "check MODEL_DIR or finish the download"
+elif (( ! prepared_now )); then
+  # Even a prepared directory can change. Check inside the mount before stopping a server.
+  qwen4_check_mounted || missing "checkpoint verification failed in the read-only mount for $MODEL_DIR"
+fi
 
 step 2 "Checks: arguments, previous server, port, memory"
 if (( have_image )); then
@@ -163,17 +195,20 @@ if ss -ltn "sport = :$PORT" 2>/dev/null | grep -q LISTEN; then
   (( DRY )) && log "DRY_RUN: port $PORT is in use" ||
     die "port $PORT is already in use: $(ss -ltnp "sport = :$PORT" 2>/dev/null | tail -n +2)"
 fi
-need_gib=${MEM_NEED_GIB:-$(mem_need_gib "$(arg_value --context)")}
+need_gib=${MEM_NEED_GIB:-$(mem_need_gib "$effective_context" "$effective_parallel")}
 avail_gb=$(awk '/^MemAvailable:/ {print int($2 / 1048576)}' /proc/meminfo)   # not free(1): its row labels are translated
 if (( avail_gb >= need_gib )); then
   log "Arguments OK, port $PORT free, ${avail_gb} GiB memory available (this window needs ~$need_gib at start)"
 else
-  msg="only ${avail_gb} GiB memory available; a $(arg_value --context)-token window needs ~$need_gib (MemAvailable)"
+  msg="only ${avail_gb} GiB memory available; a $effective_context-token window needs ~$need_gib (MemAvailable)"
+  if [[ -z "$MEM_NEED_GIB" && "${effective_parallel,,}" != auto && "$effective_parallel" != 1 ]]; then
+    msg+="; one stream needs ~$(mem_need_gib "$effective_context" 1) GiB"
+  fi
   if (( DRY )) || [[ "${MEM_CHECK:-1}" == 0 ]]; then warn "$msg"; else die "$msg (MEM_CHECK=0 starts anyway)"; fi
 fi
-full=$(kv_gib "$(arg_value --context)")
-if (( PARALLEL * full + WEIGHTS_GIB + TENSORFOLD_MEMORY_RESERVE_GIB > 121 )); then
-  warn "$PARALLEL full windows are ~$((PARALLEL * full)) GiB of $KV_DTYPE cache beside ~$WEIGHTS_GIB GiB of weights: the engine keeps $TENSORFOLD_MEMORY_RESERVE_GIB GiB free and refuses a request that would not fit"
+full=$(kv_gib "$effective_context")
+if [[ "${effective_parallel,,}" != auto ]] && (( effective_parallel * full + WEIGHTS_GIB + TENSORFOLD_MEMORY_RESERVE_GIB > 121 )); then
+  warn "$effective_parallel full windows are ~$((effective_parallel * full)) GiB of $KV_DTYPE cache beside ~$WEIGHTS_GIB GiB of weights, before the engine's $TENSORFOLD_MEMORY_RESERVE_GIB GiB reserve"
 fi
 
 ENV_ARGS=(-e HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}")
@@ -188,15 +223,16 @@ step 3 "Launch: container $CONTAINER_NAME"
 # directory on the loader's path. The container's own shell composes the value so what the NVIDIA runtime injected (the CUDA stubs) stays in front of it.
 CMD_PREFIX=()
 [[ "$VIDEO" == 1 ]] && CMD_PREFIX=(sh -c 'export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/opt/tensorfold/libexec/tfvideo"; exec "$@"' tfvideo)
+CMD_PREFIX+=(sh "${QWEN4_VIEW_ARGS[@]}")
 log "tensorfold-native serve $MODEL_ARG --name $SERVED_NAME --host $HOST --port $PORT ${SERVE_ARGS[*]} ${USER_ARGS[*]}"
 here_cmd=(docker run -d --name "$CONTAINER_NAME"
           --gpus all --ipc=host --network host
           --ulimit memlock=-1 --ulimit stack=67108864
           "${ENV_ARGS[@]}" "${KEY_ARGS[@]}"
-          -v "$HF_CACHE":/root/.cache/huggingface:ro
+          "${MODEL_MOUNTS[@]}"
           -v "$KERNEL_CACHE/$KCACHE":/cache
           "$IMAGE"
-          ${CMD_PREFIX[@]+"${CMD_PREFIX[@]}"}
+          "${CMD_PREFIX[@]}"
           tensorfold-native serve "$MODEL_ARG" --name "$SERVED_NAME" --host "$HOST" --port "$PORT"
           "${SERVE_ARGS[@]}" "${USER_ARGS[@]}")
 if (( DRY )); then
@@ -211,7 +247,7 @@ if [[ "${FOREGROUND:-0}" == 1 ]]; then
   exit "$(docker inspect -f '{{.State.ExitCode}}' "$CONTAINER_NAME" 2>/dev/null || echo 1)"
 fi
 
-step 4 "Loading: ~$WEIGHTS_GIB GiB of weights (the FP8 n-gram table included)"
+step 4 "Loading: ~$WEIGHTS_GIB GiB for $MODEL_ID"
 NOISE='^\s*$|^=+$|^== PyTorch ==|^NVIDIA Release|Copyright|All rights reserved|PyTorch Version|Various files include|NOTE: CUDA Forward|Using CUDA|cuda-compatibility|Container image|^\[tensorfold\] [^ ]+ "GET /(health|v1/models|models|metrics|stats|slots)[ ?]'
 docker logs -f "$CONTAINER_NAME" > >(grep --line-buffered -v -E "$NOISE" | sed -u "s/^/  ${D}│${R} /") 2>&1 &
 LOGS_PID=$!
@@ -266,8 +302,8 @@ printf '\n%s  ✔ %s is now LIVE! on port %s%s\n\n' "$G" "$SERVED" "$PORT" "$R"
 cat <<EOF
     API      http://${IP:-<spark-address>}:$PORT/v1   (model: $SERVED)
     Loaded   in ${LOADED_S}s · ${avail_gb} GiB was free
-    Model    $MODEL_ID @ ${MODEL_REVISION:0:8} ($QUANT_LABEL)
-    Window   $(arg_value --context) tokens · $(arg_value --parallel) at once · $KV_DTYPE KV · drafts $( [[ "$DRAFTS" == 1 ]] && echo MTP || echo off)
+    Model    $MODEL_DIR (local; $QUANT_LABEL)
+    Window   $effective_context tokens · $streams_label · $KV_DTYPE KV · drafts $DRAFT_KIND
     Logs     docker logs -f $CONTAINER_NAME
     Restart  ./start.sh restart
     Stop     ./stop.sh

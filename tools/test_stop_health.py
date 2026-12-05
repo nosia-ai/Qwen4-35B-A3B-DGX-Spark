@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 DOCKER = """#!/bin/sh
 case "$1" in
-  ps) echo qwen38-flash-next-tf ;;
+  ps) echo qwen4-35b-a3b-tf ;;
   inspect) echo true ;;
 esac
 echo "docker $*" >> "$FAKE_LOG"

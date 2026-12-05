@@ -1,5 +1,7 @@
 # Overnight measurements, 2026-09-30
 
+> Historical Qwen3.8 measurements. For the supported model and launch settings, see the [Qwen4 recipe](qwen4-fp8.md).
+
 Image `tensorfold-qwen38:v0.5.0`, container `qwen38-flash-next-tf`, API `http://127.0.0.1:8888`. No git or `scripts/config.sh` change. The server ended on the starting default.
 
 JSONL is under `/tmp/astra-overnight/`. Startup lines are in `/tmp/astra-overnight/arms/`.

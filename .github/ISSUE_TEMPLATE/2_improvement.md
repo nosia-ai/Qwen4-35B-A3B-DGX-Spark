@@ -25,7 +25,7 @@ assignees: ""
        * a default in scripts/config.sh that is wrong for most people
        * a memory setting that is too conservative or does not fit
        * a patch that no longer applies to a newer TensorFold release
-       * startup time (weights load in ~2.5 min; the first start also compiles kernels)
+       * startup time (the first build compiles the kernels)
        * a benchmark in tools/ that measures the wrong thing
 -->
 
@@ -33,8 +33,8 @@ assignees: ""
 
 <!--
      What should it do instead? If this touches TensorFold's code, it belongs in a
-     patch under patches/ (a unified diff against site-packages, applied with
-     patch -p0 by scripts/prepare.sh), and it must keep replies byte-identical.
+     patch under patches/ (a unified diff applied to the pinned source with
+     git apply by scripts/prepare.sh).
 -->
 
 ## Measured impact
@@ -43,10 +43,9 @@ assignees: ""
      This kit lives or dies on measured numbers, so please include them where you
      can. The README records results in this shape:
 
-       * prefill tok/s and TTFT at 8k-128k tokens, and decode tok/s at 1, 2 and 4
-         concurrent requests, measured with sparkDash
-         (https://github.com/MiaAI-Lab/sparkDash) or tools/bench.py
-       * the startup estimate from `docker logs qwen38-flash-next-tf | grep "startup estimate"`
+       * prefill tok/s and TTFT, and decode tok/s for one or two concurrent requests
+         measured with tools/bench_streams.py
+       * the startup estimate from `docker logs qwen4-35b-a3b-tf 2>&1 | grep "streams at once"`
        * needle retrieval (tools/needle.py) PASS/FAIL
 
      Before/after pairs are much more useful than a single number, and please say
@@ -61,6 +60,5 @@ assignees: ""
 
 <!--
      Does this change memory use or output? A setting that raises memory can make the
-     server refuse to start at 5 x 262,144 tokens; a patch that changes output is not
-     acceptable. Say so here if it does.
+     server refuse to start at 2 × 1,048,576 tokens. Report any change to output or admission.
 -->

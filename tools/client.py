@@ -15,6 +15,7 @@ client.py, needle.py, toolcheck.py and prompt_reuse.py are MiaAI-Lab's, adapted 
 names in https://github.com/MiaAI-Lab/GLM-5.3-Flash-EXL3-2x-DGX-Sparks-TensorFold (tools/); long_context.py and
 exact.py are new for this recipe.
 """
+from functools import lru_cache
 import http.client
 import json
 import os
@@ -27,25 +28,26 @@ import urllib.request
 PASS, FAIL, CANNOT_RUN, UNCHECKED = 0, 1, 2, 3
 
 
-def _base_url() -> str:
-    url = os.environ.get("API_URL") or "http://127.0.0.1:" + os.environ.get("PORT", "8888")
-    url = url.rstrip("/")
-    return url[:-3] if url.endswith("/v1") else url
+def base_url(url=None) -> str:
+    url = url or os.environ.get("API_URL") or "http://127.0.0.1:" + os.environ.get("PORT", "8888")
+    return url.rstrip("/").removesuffix("/v1")
 
 
-API_URL = _base_url()
+API_URL = base_url()
 
 
 class ApiError(Exception):
     """A request that did not give a usable reply; the message is one line."""
 
 
-def _headers() -> dict:
-    h = {"Content-Type": "application/json", "Accept": "application/json"}
+def json_request(url: str, body=None) -> urllib.request.Request:
+    """Build a JSON GET or POST with the configured API key."""
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
     key = os.environ.get("API_KEY")
     if key:
-        h["Authorization"] = "Bearer " + key
-    return h
+        headers["Authorization"] = "Bearer " + key
+    data = None if body is None else json.dumps(body).encode()
+    return urllib.request.Request(url, data, headers)
 
 
 def _one_line(text: str, limit: int = 300) -> str:
@@ -64,21 +66,21 @@ def _error_text(raw: bytes) -> str:
         return raw.decode(errors="replace")
 
 
-def _open(path: str, body=None, timeout: float = 3600):
-    data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(API_URL + path, data, _headers(), method="GET" if body is None else "POST")
+def _open(path: str, body=None, timeout: float = 3600, base_url=None):
+    base_url = base_url or API_URL
+    req = json_request(base_url + path, body)
     try:
         return urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as exc:
         raise ApiError(f"{path} answered HTTP {exc.code}: {_one_line(_error_text(exc.read()))}") from None
     except urllib.error.URLError as exc:
-        raise ApiError(f"cannot reach the server at {API_URL} ({_one_line(exc.reason)}): is it running? (./start.sh)") from None
+        raise ApiError(f"cannot reach the server at {base_url} ({_one_line(exc.reason)}): is it running? (./start.sh)") from None
     except (OSError, http.client.HTTPException) as exc:
-        raise ApiError(f"{path}: {_one_line(exc) or type(exc).__name__} (server {API_URL})") from None
+        raise ApiError(f"{path}: {_one_line(exc) or type(exc).__name__} (server {base_url})") from None
 
 
-def get_json(path: str, timeout: float = 30):
-    with _open(path, None, timeout) as resp:
+def get_json(path: str, timeout: float = 30, *, base_url=None):
+    with _open(path, None, timeout, base_url) as resp:
         raw = resp.read()
     try:
         return json.loads(raw)
@@ -98,21 +100,18 @@ def post_json(path: str, body: dict, timeout: float = 3600):
         raise ApiError(f"{path} did not answer JSON: {_one_line(raw.decode(errors='replace'))}") from None
 
 
-_MODEL = None
-
-
-def model_id() -> str:
+def model_id(base_url=None) -> str:
     """MODEL, else the first id the server lists at /v1/models."""
-    global _MODEL
-    if _MODEL is None:
-        _MODEL = os.environ.get("MODEL")
-        if not _MODEL:
-            listing = get_json("/v1/models")
-            try:
-                _MODEL = listing["data"][0]["id"]
-            except (KeyError, IndexError, TypeError):
-                raise ApiError(f"/v1/models lists no model: {_one_line(json.dumps(listing))}") from None
-    return _MODEL
+    return os.environ.get("MODEL") or _listed_model(base_url or API_URL)
+
+
+@lru_cache(maxsize=1)
+def _listed_model(base_url: str) -> str:
+    listing = get_json("/v1/models", base_url=base_url)
+    try:
+        return listing["data"][0]["id"]
+    except (KeyError, IndexError, TypeError):
+        raise ApiError(f"/v1/models lists no model: {_one_line(json.dumps(listing))}") from None
 
 
 def count_tokens(text: str):

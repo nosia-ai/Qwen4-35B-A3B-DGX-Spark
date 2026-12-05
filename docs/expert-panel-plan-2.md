@@ -1,5 +1,7 @@
 # Expert Panel Agreement 2: untried speedups after patches 0001-0011
 
+> Historical Qwen3.8 tuning plan. For the supported model and launch settings, see the [Qwen4 recipe](qwen4-fp8.md).
+
 **Date**: 2026-11-30
 **Panel**: Claude Opus 5.5 (CUDA / PTX / microarchitecture seat), Claude Fable 5.2 (inference stack / speculative decoding / scheduling seat, the "Mythos 5.2" seat), Claude Sonnet 5.5 (chair, wrote this file).
 **Not on the panel**: Codex 6.2 Astra. No Codex client is installed on this machine, so its seat was filled by the Opus seat. This is a deviation from the request, not a Codex opinion.

@@ -1,5 +1,7 @@
 **Decode prose and prefill: investigation and action plan**
 
+> Historical Qwen3.8 measurements. For the supported model and launch settings, see the [Qwen4 recipe](qwen4-fp8.md).
+
 **Status, 2026-10-02.** The recipe now runs TensorFold v0.6.1 with `patches/0002-flash-next-v061.patch`; see
 `docs/v061.md` for the port and its measurements. The rest of this note describes the v0.6.0 state.
 

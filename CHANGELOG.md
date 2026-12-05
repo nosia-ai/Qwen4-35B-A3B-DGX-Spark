@@ -1,9 +1,16 @@
 # Changelog
 
-Newest first. This recipe serves one DGX Spark. The image is `tensorfold-qwen38:v1.2.7-93a2e93`, built by
-`scripts/prepare.sh` from TensorFold v1.2.7 (`93a2e93e`) plus `patches/` (0001 to 0013).
+Newest first. This recipe serves Qwen4 on one DGX Spark.
 
 ## Unreleased
+
+**2026-12-05: Qwen4 only, on port 8888.** Plain `./start.sh` serves the local official `Qwen/Qwen4-35B-A3B-FP8` download with two native 1,048,576-token windows. The image is `tensorfold-qwen4-a3b:v1.2.7-93a2e93`, built with the base patches and Qwen4 patches 0014–0017. See the [recipe and GB10 measurements](docs/qwen4-fp8.md).
+
+**Optional single-stream speed profile.** `QWEN4_PROFILE=nvfp4-1m` requantizes the main routed experts and attention projections at load (0018). On that same NVFP4 target, a 32k MTP proposal list (0019) and a small-row attention output kernel (0020) improved single-request decode by **2.3% on prose and 5.5% on quicksort** between control restarts of the packaged image. Both 256-token replies were unchanged. The precision change from `fast-1m` to NVFP4 costs 39 of 1,172 ARC-Challenge answers. [Measurements and reproduction commands](docs/qwen4-fp8.md#faster-decode-with-the-same-nvfp4-target).
+
+**DFlash2 on the official checkpoint.** `QWEN4_PROFILE=dflash2-1m` uses a pinned local drafter with the same NVFP4 target (0021). At neighboring packaged restarts, single-request decode went **117.50 → 131.18 tok/s** on prose and **129.04 → 149.98** on quicksort, with identical 256-token outputs. Two concurrent 1M-token retrievals and all 1,172 NVFP4 ARC decisions passed. [Setup, end-to-end timings and workload differences](docs/qwen4-fp8.md#dflash2-on-the-same-nvfp4-target).
+
+### Earlier Qwen3.8 Flash Next recipe history
 
 **2026-11-30: patch 0013: opt-in bf16 MoE slots (`TF_FLASHNEXT_MOE_B16=1`, default off).**
 The prompt passes' MoE down kernels write every expert's fp32 output row (315 MB a 3,072-row layer) and the hyper-connection

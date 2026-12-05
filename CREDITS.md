@@ -6,35 +6,10 @@ license files from the pinned checkout.
 
 ## Model
 
-- **[Qwen3.8 Flash Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)** by the
-  [Qwen team](https://huggingface.co/Qwen) (Alibaba): the model's design, training and evaluations, its chat template
-  and its MTP head. Its license, the
-  [Qwen Community License 1.0](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/main/LICENSE), comes with the
-  weights.
-- **NVIDIA** ([nvidia](https://huggingface.co/nvidia)): the checkpoint this recipe serves by default,
-  [`nvidia/Qwen3.8-Flash-Next-FP4-Local`](https://huggingface.co/nvidia/Qwen3.8-Flash-Next-FP4-Local): Qwen3.8 Flash Next quantized with
-  quantization-aware distillation (QAD) against the bf16 model as teacher, using NVIDIA Model Optimizer: NVFP4 routed experts with CSF-compressed
-  scale factors, MXFP8 attention, DeltaNet and shared-expert linears, an NVFP4 n-gram table and quantized MTP and vision towers. On NVIDIA's own
-  numbers it scores 91.5% on GPQA Diamond and 88.7% on ToolEvalBench against 92.2% and 89.4% for bf16 (its model card, not measured here). Used under the
-  [NVIDIA Open Model Agreement](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-agreement/); the base model's
-  Qwen Community License 1.0 applies as well.
-- **drowzeys** ([drowzeys](https://huggingface.co/drowzeys)): the Keys house-qsa abliteration overlay for the NVIDIA checkpoint,
-  [`drowzeys/keys-Qwen3.8-Flash-Next-NVFP4-FP4-QAD-house-qsa-L3-47`](https://huggingface.co/drowzeys/keys-Qwen3.8-Flash-Next-NVFP4-FP4-QAD-house-qsa-L3-47): the requantized
-  `self_attn.o_proj` weights of 12 layers that `ABLIT=1` grafts onto the checkpoint. Gated; its license is NVIDIA's and the Qwen license. Not part of this repository:
-  `scripts/prepare.sh` downloads the sidecar when `ABLIT=1`. `scripts/ablit_view.py` is MiaAI-Lab's own and uses none of the overlay's scripts.
-- **azampatti** ([azampatti](https://huggingface.co/azampatti)): the optional INT4 checkpoint (`CHECKPOINT=int4`),
-  [`azampatti/Qwen3.8-Flash-Next-125B-A5B-INT4-AutoRound`](https://huggingface.co/azampatti/Qwen3.8-Flash-Next-125B-A5B-INT4-AutoRound):
-  azampatti authored its top-5 expert cut, the shared-expert healing, and the checkpoint. Under the license on
-  its model card (the Qwen license).
-- **Intel** ([Intel](https://huggingface.co/Intel)): the AutoRound int4 quantization the INT4-AR checkpoint is built on,
-  [`Intel/Qwen3.8-Flash-Next-W4A16-AutoRound`](https://huggingface.co/Intel/Qwen3.8-Flash-Next-W4A16-AutoRound).
-- **Saren-Arterius** ([Saren-Arterius](https://github.com/Saren-Arterius)): the hybrid checkpoint the INT4-AR
-  checkpoint is built from and its FP8 n-gram table,
-  [`Saren/Qwen3.8-Flash-Next-ple-table-fp8`](https://huggingface.co/Saren/Qwen3.8-Flash-Next-ple-table-fp8) (in its
-  `ple-table/`). The recipe uses their weights only, no code from their repositories.
-- **[Vontra](https://huggingface.co/Vontra)**: the checkpoint this recipe served before the Zig engine,
-  [`Vontra/Qwen3.8-Flash-Next-MLX-4bit-MTP`](https://huggingface.co/Vontra/Qwen3.8-Flash-Next-MLX-4bit-MTP): the MLX
-  4-bit conversion, the preserved native MTP draft head, validation and packaging.
+- **[Qwen/Qwen4-35B-A3B-FP8](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8)** by the Qwen team (Alibaba):
+  the official block-FP8 weights, MTP head, vision tower and compatible tokenizer served by this recipe
+  ([Apache-2.0](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8/blob/4d35041fcd017a5608bd83bb65388757919d029c/LICENSE)).
+- **[RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/tree/cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7)**: the optional external drafter. Its configuration and weights are supplied separately.
 
 ## Inference engine
 
@@ -47,7 +22,14 @@ license files from the pinned checkout.
   The Flash Next CUDA engine in this recipe is ported from TensorFold's Python Flash Next CUDA engine, written by
   Ash Hart and the TensorFold contributors ([contributors](https://github.com/ashhart/TensorFold/graphs/contributors));
   their authorship is recorded in TensorFold's history.
-- **The 4 patches in `patches/` (0001 to 0004) on TensorFold v1.2.7 are written by MiaAI-Lab** (Mia's AI Lab,
+- **[John Rowley (`robbert229`) and the Qwen4 port contributors](https://github.com/robbert229/Qwen4-35B-A3B-Single-DGX-Spark-TensorFold/tree/76bb567c8d7904be8ec5d5f2b7d0bad676ad0a9e)**:
+  [`patches/qwen4/`](patches/qwen4) carries patches `0014`–`0017` unchanged from that revision. They backport TensorFold’s `qwen4_moe` alias
+  (Ash Hart and contributors, `54c7d03a`), specialize the GB10 kernels and host code for Qwen4, load block-FP8 experts with FP32 scales,
+  and optionally requantize BF16 projections to MXFP8. The [operator guide](docs/qwen4-fp8.md) distinguishes the port authors' measurements from the local GB10 measurements.
+- The optional [Qwen4 NVFP4 patch](patches/qwen4-nvfp4/0018-qwen4-nvfp4-runtime.patch) is local to this recipe. It fits group scales at load and uses TensorFold's existing NVFP4 packers and inference kernels.
+- The [MTP proposal list](patches/qwen4-nvfp4/0019-qwen4-ranked-draft-vocabulary.patch) uses token frequencies from [OpenAssistant/oasst1](https://huggingface.co/datasets/OpenAssistant/oasst1) (OpenAssistant contributors, Apache-2.0) and the Python 3.12 standard library (Python Software Foundation and contributors). The recipe includes only token IDs. The [small-row attention output kernel](patches/qwen4-nvfp4/0020-qwen4-small-nvfp4-attention-output.patch) reuses TensorFold's MMA fragment and conversion routines.
+- [Patch 0021](patches/qwen4-dflash2/0021-qwen4-dflash2.patch) backports the DFlash2 adapter by **[drowzeys](https://github.com/drowzeys/keys-TF-Qwen4-35B-NVFP4-DFlash2-DGX-Spark/tree/ee5c8696a4615ddda52bf6eb9182343284aed9f6)** (Apache-2.0), over the TensorFold contributors' Qwen CUDA drafter. The backport adapts the five target taps, per-lane buffers, prompt restore and decision scoring to the official-checkpoint port.
+- **The base patches 0001–0004 and 0006–0013 on TensorFold v1.2.7 are written by MiaAI-Lab** (Mia's AI Lab,
   [MiaAI-Lab](https://github.com/MiaAI-Lab)), under this
   repository's MIT License. They modify TensorFold's own Flash Next CUDA engine, which is by Ash Hart and the TensorFold
   contributors; that code keeps TensorFold's licenses (see `NOTICE`). Patch by patch:
@@ -126,7 +108,7 @@ This recipe no longer applies those patches (the serving path is the Zig engine)
   [PR #2](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Dual-DGX-Sparks-TensorFold/pull/2)): admission counted the draft
   window against `--context`, so a prompt plus `max_tokens` equal to the window was refused. The engine already keeps
   those rows beyond the window. The admission change in the engine patches and `tools/context_boundary.py` are theirs.
-- **[sparkDash](https://github.com/MiaAI-Lab/sparkDash)** by MiaAI-Lab: the Decode and Prefill benchmarks the README's performance numbers were measured with.
+- **[sparkDash](https://github.com/MiaAI-Lab/sparkDash)** by MiaAI-Lab: the Decode and Prefill benchmarks used for the earlier recipe. The Qwen4 measurements use `tools/bench_streams.py`.
 - **[joernchen](https://github.com/joernchen)** asked for PDF document input in
   [#88](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold/pull/88), with a patch that rendered
   pages over PDFium with `libturbojpeg`. TensorFold v1.2.7 took the feature into its own server

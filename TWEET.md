@@ -1,0 +1,1 @@
+Qwen4 + DFlash2 on one DGX Spark: 131.2 generated tok/s on prose, 150.0 on quicksort. One active request, thinking on, median of 7. That's +11.6% / +16.2% over tuned MTP at the same NVFP4 precision, with identical tokens. Both 1M-token windows passed retrieval together.
