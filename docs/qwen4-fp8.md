@@ -62,6 +62,8 @@ On the reference profile, `TF_FLASHNEXT_DENSE_MXFP8=0 ./start.sh restart` select
 
 On one GB10 the [port author measured](https://github.com/robbert229/Qwen4-35B-A3B-Single-DGX-Spark-TensorFold/tree/76bb567c8d7904be8ec5d5f2b7d0bad676ad0a9e#performance) **59.4 tok/s** for one greedy prose stream with BF16 projections and **79.2 tok/s** with MXFP8 projections; prefill was about 4% slower with MXFP8. These are the port author’s measurements, not benchmarks from this build.
 
+The README reports throughput and time to first token for [sampled decode on Code, Structured, and Prose at temperature 0.7 with one and two streams](../README.md#sampled-decode-by-stream-count) and for [prefill on 4k, 8k, and 16k prompts](../README.md#prefill-by-prompt-size).
+
 ### Local GB10 measurements: 1,048,576 context, two lanes
 
 `python3 tools/bench_streams.py http://127.0.0.1:8888 --streams 1,2 --tokens 256 --sizes 20000,80000 --reps 3`. All rows use FP8 KV, MTP, vision and the fast QSA/DeltaNet prompt kernels. Decode is the median of three short-prompt runs (sum of per-stream generation rates); prefill is fresh random prose, cached tokens excluded. All rates are tokens/s.

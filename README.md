@@ -80,6 +80,27 @@ These are median **generated tokens per second** on one GB10, with one active re
 
 DFlash2 was faster on these two prompts; tuned MTP was faster on the held-out French prompt. For concurrent workloads, the [default-profile measurements](docs/qwen4-fp8.md#local-gb10-measurements-1048576-context-two-lanes) recorded **162.4 generated tok/s total** across two prose requests. Prefill on a fresh ~63k-token prompt reached **4,767 input tok/s**.
 
+#### Sampled decode by stream count
+
+These Qwen4-35B-A3B-FP8 runs used temperature `0.7`, thinking enabled, and `top_k=20`. The serving profile was not reported. TTFT is time to first token.
+
+| Workload | Concurrent streams | Aggregate decode (tok/s) | Per-stream decode (tok/s) | TTFT (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Code | 1 | 122.7 | 122.7 | 80 |
+| Code | 2 | 186.7 | 116.4 | 80 |
+| Structured | 1 | 251.5 | 251.5 | 38 |
+| Structured | 2 | 365.1 | 189.5 | 102 |
+| Prose | 1 | 103.0 | 103.0 | 38 |
+| Prose | 2 | 160.9 | 84.2 | 111 |
+
+#### Prefill by prompt size
+
+| Prompt size | Input tokens | Prefill (input tok/s) | TTFT |
+| --- | ---: | ---: | ---: |
+| 4k | 4,144 | 4,793.5 | 945 ms |
+| 8k | 8,243 | 4,972.9 | 1.74 s |
+| 16k | 16,435 | 4,890.5 | 3.44 s |
+
 ## Configuration and operation
 
 Set `KEY=value` in `.env` next to `start.sh`, or export settings in the shell (the shell wins). Run `./start.sh restart` to apply changes. Follow the server with `docker logs -f qwen4-35b-a3b-tf` and stop it with `./stop.sh`.
