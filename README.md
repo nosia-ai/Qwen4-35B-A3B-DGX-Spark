@@ -1,96 +1,125 @@
-# Qwen4-35B-A3B-FP8 on one DGX Spark with TensorFold
+# Qwen4-35B-A3B-FP8 on NVIDIA DGX Spark
 
-[![Sponsor Mia’s AI Lab](https://img.shields.io/badge/Sponsor%20me%20on%20GitHub-181717?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/MiaAI-Lab)
-[![Follow Mia on X](https://img.shields.io/badge/Follow%20me%20on%20X-000000?style=for-the-badge&logo=x&logoColor=white)](https://x.com/MiaAI_lab)
-
-Serve [Qwen’s official FP8 checkpoint](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8) from its existing local directory on a GB10. `./start.sh` exposes one OpenAI-compatible model, `Qwen4-35B-A3B-FP8`, on **port 8888**. The default is **two simultaneous requests, each with a native 1,048,576-token window** (prompt plus output).
+This [Nosia AI](https://github.com/nosia-ai) recipe serves [Qwen’s official FP8 checkpoint](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8) on a single DGX Spark using [TensorFold](https://github.com/ashhart/TensorFold). The OpenAI-compatible chat API listens on port `8888`. By default, two requests can run at once, each with its own **1,048,576-token context window** (prompt and reply combined).
 
 ## Quick start
 
-You need Docker with the NVIDIA Container Toolkit, Python 3, and the complete checkpoint at revision `4d35041fcd017a5608bd83bb65388757919d029c`. The launcher looks in `~/models/hf/Qwen/Qwen4-35B-A3B-FP8`, then `~/models/hf/Qwen4-35B-A3B-FP8`. For another location, set `MODEL_DIR` to the download or Hub snapshot directory.
+On the Spark (GB10, 128 GB unified memory), you’ll need Git, Python 3, curl, and Docker with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html). Allow about 56 GiB of disk for the checkpoint and another 40 GiB free under Docker’s data root for the image build.
 
 ```bash
-./start.sh                               # prepare if needed, start, send a chat request
-curl -s http://127.0.0.1:8888/v1/models  # Qwen4-35B-A3B-FP8, max_model_len: 1048576
-curl -s http://127.0.0.1:8888/health     # max_batch_size: 2
+git clone https://github.com/nosia-ai/Qwen4-35B-A3B-DGX-Spark.git
+cd Qwen4-35B-A3B-DGX-Spark
 ```
 
-Use `http://<spark-address>:8888/v1` as the base URL in an OpenAI client. For a short answer without thinking:
+**Get the weights.** Download the pinned revision once with the [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/guides/cli):
 
 ```bash
-curl -s http://127.0.0.1:8888/v1/chat/completions \
+hf download Qwen/Qwen4-35B-A3B-FP8 \
+  --revision 4d35041fcd017a5608bd83bb65388757919d029c \
+  --local-dir "$HOME/models/hf/Qwen/Qwen4-35B-A3B-FP8"
+```
+
+Already have this revision? The launcher checks the directory above, then `~/models/hf/Qwen4-35B-A3B-FP8`. For any other location, set `MODEL_DIR` to the absolute path of the download or Hub snapshot. The launcher mounts the weights read-only; it never downloads or copies them.
+
+**Start the server.** With vision enabled, the launcher estimates 92 GiB of available memory for two full windows. If you have room for one, use `PARALLEL=1 ./start.sh` (77 GiB).
+
+```bash
+./start.sh
+curl -fsS http://127.0.0.1:8888/v1/models
+curl -fsS http://127.0.0.1:8888/health
+```
+
+On first start, the launcher builds `tensorfold-qwen4-a3b:v1.2.7-93a2e93` from TensorFold v1.2.7 and the [Qwen4 patches](patches/qwen4/), checks the checkpoint, and sends a test chat request. With the defaults, `/v1/models` lists `Qwen4-35B-A3B-FP8` with `max_model_len: 1048576`, and `/health` reports `max_batch_size: 2`.
+
+## Send a chat request
+
+```bash
+curl -fsS http://127.0.0.1:8888/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"Qwen4-35B-A3B-FP8","messages":[{"role":"user","content":"Reply with OK."}],"chat_template_kwargs":{"enable_thinking":false},"temperature":0,"max_tokens":32}'
+  -d '{
+    "model": "Qwen4-35B-A3B-FP8",
+    "messages": [{"role": "user", "content": "What is the capital of Japan?"}],
+    "chat_template_kwargs": {"enable_thinking": false},
+    "temperature": 0,
+    "max_tokens": 32
+  }'
 ```
 
-`./start.sh restart` applies configuration changes. `./stop.sh` stops Qwen4; `docker logs -f qwen4-35b-a3b-tf` follows its logs.
+Read the reply from `choices[0].message.content`. This request turns thinking off so the short token budget goes to the answer.
 
-## Build and weights
+### Connect Nosia
 
-The recipe builds `tensorfold-qwen4-a3b:v1.2.7-93a2e93` from [TensorFold v1.2.7](https://github.com/ashhart/TensorFold/releases/tag/v1.2.7) with the base patches in `patches/` and the [Qwen4 CUDA port](patches/qwen4/). It mounts the checkpoint read-only and uses Qwen’s compatible tokenizer and chat template. Preparation and startup do not download or copy weights.
+For a [Nosia deployment](https://github.com/nosia-ai/nosia#configuration) using an external chat backend, set these values in **Nosia’s environment**:
 
-```bash
-BUILD_JOBS=3 scripts/prepare.sh --image-only  # build or check the image without loading the model
-scripts/prepare.sh --verify-weights           # verify all 33 shard SHA-256 digests in the serving mount
-DRY_RUN=1 ./start.sh                          # inspect the launch command and memory budget
+```dotenv
+AI_BASE_URL=http://<spark-address>:8888/v1
+LLM_MODEL=Qwen4-35B-A3B-FP8
 ```
 
-The [Qwen4 operator guide](docs/qwen4-fp8.md) covers the directory layouts, pinned dependencies, and why this image is built for the official block-FP8 experts.
+Replace `<spark-address>` with a hostname or IP reachable from Nosia’s containers. Other OpenAI-compatible clients use the same base URL and model ID. If Nosia sends embeddings through `AI_BASE_URL` too, point it at a gateway that routes chat to the Spark and embeddings to your embedding service.
 
-## Performance and memory
+## Choose a serving profile
 
-For the fastest measured single-stream decode on the original prompts, use `QWEN4_PROFILE=dflash2-1m ./start.sh restart` with the [local DFlash2 drafter](docs/qwen4-fp8.md#dflash2-on-the-same-nvfp4-target). The packaged profile delivered **131.18 generated tok/s on prose and 149.98 on quicksort** (**129.28 / 147.28 end-to-end**). The preceding tuned MTP restart gave 117.50 and 129.04 tok/s: **+11.6% and +16.2%** for DFlash2. Each median covers seven isolated requests of 256 tokens, thinking on. Both replies kept exactly the same token IDs.
+All three profiles load the same read-only checkpoint and support two full context windows:
 
-`QWEN4_PROFILE=nvfp4-1m ./start.sh restart` uses [tuned MTP](docs/qwen4-fp8.md#faster-decode-with-the-same-nvfp4-target) without separate drafter weights. It was faster on the held-out French prompt. Both speed profiles requantize the official checkpoint in memory; they gave identical scores on all 1,172 ARC-Challenge questions (**87.29%** correct, versus **90.61%** on the default `fast-1m`).
+- **`fast-1m` (default):** Keeps Qwen’s block-FP8 routed experts and BF16 output head, converts dense projections to MXFP8, and uses the model’s own multi-token prediction (MTP) head to propose tokens.
+- **`nvfp4-1m`:** Converts the main routed experts and attention projections to four bits in memory. It uses tuned MTP, so no additional weights are needed.
+- **`dflash2-1m`:** Uses the same NVFP4 target, with a separate [RadixArk DFlash2 drafter](docs/qwen4-fp8.md#dflash2-on-the-same-nvfp4-target) to propose tokens. Download the pinned drafter first; set `DFLASH2_DIR` if it’s outside the default Hub cache.
 
-On one GB10 the default settings delivered **122.0 generated tokens/s on one active request** for sparkDash's `binary_search` task (400 tokens, greedy, thinking off, median of five). That was **120.8 tokens/s end-to-end**. A complete quicksort reply with docstring and tests reached **101.0 tokens/s** (2,091 generated to EOS, thinking off, median of three). On the recipe's 256-token prompts with thinking on, the same server measured 84.7 tokens/s for prose and 81.8 for code. [Single-stream results and reproduction commands](docs/qwen4-fp8.md#reproducing-single-stream-decode).
+Select a profile when restarting, for example `QWEN4_PROFILE=dflash2-1m ./start.sh restart`. To keep that choice for future starts, set `QWEN4_PROFILE` in `.env`.
 
-The [two-stream and prefill benchmarks](docs/qwen4-fp8.md#local-gb10-measurements-1048576-context-two-lanes) measured **162.4 tokens/s aggregate** on two prose requests and **4,767 tokens/s** prefilling a fresh ~63k-token prompt.
+### Performance
 
-All three serving profiles passed the two-window test: two concurrent requests each consumed 1,048,544 fresh input tokens, retrieved their own passphrase, and generated 32 tokens. The launcher estimates **92 GiB available before loading** for two streams with vision, or **77 GiB** for one (`PARALLEL=1`).
+These are median **generated tokens per second** on one GB10, with one active request, greedy decoding, thinking enabled, and 256 generated tokens per prompt. The [default-profile run](docs/qwen4-fp8.md#reproducing-single-stream-decode) used three requests per prompt; the [NVFP4 comparison](docs/qwen4-fp8.md#dflash2-on-the-same-nvfp4-target) used seven. The accuracy column covers all 1,172 ARC-Challenge test questions.
 
-## Configuration
+| Profile | Sky explanation (tok/s) | Python quicksort (tok/s) | ARC-Challenge accuracy |
+| --- | ---: | ---: | ---: |
+| `fast-1m` | 84.7 | 81.8 | 90.61% |
+| `nvfp4-1m` | 117.50 | 129.04 | 87.29% |
+| `dflash2-1m` | 131.18 | 149.98 | 87.29% |
 
-Set variables in the environment or in `.env` next to `start.sh` (`KEY=value`; the environment wins). See [`scripts/config.sh`](scripts/config.sh) for all settings.
+DFlash2 was faster on these two prompts; tuned MTP was faster on the held-out French prompt. For concurrent workloads, the [default-profile measurements](docs/qwen4-fp8.md#local-gb10-measurements-1048576-context-two-lanes) recorded **162.4 generated tok/s total** across two prose requests. Prefill on a fresh ~63k-token prompt reached **4,767 input tok/s**.
 
-| Setting | Default | Meaning |
+## Configuration and operation
+
+Set `KEY=value` in `.env` next to `start.sh`, or export settings in the shell (the shell wins). Run `./start.sh restart` to apply changes. Follow the server with `docker logs -f qwen4-35b-a3b-tf` and stop it with `./stop.sh`.
+
+| Setting | Default | Effect |
 | --- | --- | --- |
-| `PORT` | `8888` | API port; `HOST` defaults to `0.0.0.0`. |
-| `CONTEXT` | `1048576` | Maximum prompt plus reply per request. |
-| `PARALLEL` | `2` | Fixed stream count; `auto` lets TensorFold choose after loading. |
-| `KV_DTYPE` | `fp8` | KV cache precision. `bf16` needs more memory. |
-| `QWEN4_PROFILE` | `fast-1m` | `fast-1m` keeps block-FP8 routed experts. `nvfp4-1m` and `dflash2-1m` requantize the same local weights in memory and use MTP or DFlash2, respectively. All three keep two full windows. |
-| `DFLASH2_DIR` | Pinned drafter in the Hub cache | For `dflash2-1m`, directory containing the [drafter config and weights](docs/qwen4-fp8.md#dflash2-on-the-same-nvfp4-target). |
-| `TF_FLASHNEXT_DENSE_MXFP8` | `1` | Requantize dense projections in memory; keep the BF16 output head. On `nvfp4-1m`, `TF_FLASHNEXT_NVFP4_ATTENTION` separately selects the attention projections. |
-| `DRAFTS` | `1` | Enable the profile’s draft source. A request can send `"draft": false`. |
-| `THINKING` | `1` | Reasoning and answer both count against `max_tokens`; a request can disable thinking. |
-| `VISION` | `1` | Accept image input. `0` serves text only. |
-| `VIDEO` | `0` | Enable video input; requires vision. |
-| `PDF` | `0` | Render PDF document parts; requires vision. |
+| `HOST` / `PORT` | `0.0.0.0` / `8888` | Listen on all interfaces. Set `HOST=127.0.0.1` for clients on the Spark only. |
+| `CONTEXT` | `1048576` | Maximum prompt plus output tokens per request. |
+| `PARALLEL` | `2` | Number of simultaneous requests. Use `auto` to let TensorFold choose after loading. |
+| `KV_DTYPE` | `fp8` | Precision of the attention cache; `bf16` needs more memory. |
+| `DRAFTS` / `THINKING` | `1` / `1` | Enable speculative decoding and reasoning. Reasoning tokens count toward `max_tokens`. |
+| `VISION` | `1` | Accept JPEG, PNG, or WebP data URLs in `image_url` parts. `VISION_URLS=1` also permits public HTTPS URLs. |
+| `VIDEO` | `0` | `VIDEO=1 ./start.sh restart` enables video input with `--vision-video-tokens`. Requires vision. |
+| `PDF` | `0` | `PDF=1 ./start.sh restart` enables `--vision-pdf`. PDFium renders pages against the request’s image budget. Requires vision. |
 
-`TF_FLASHNEXT_*` is the kernel-setting prefix used by TensorFold’s Qwen4 port. The default uses tensor-core QSA scoring and chunked DeltaNet prefill, with 8,192 rows per pass when no other request is decoding, 3,072 otherwise.
+The image build compiles `libtfvideo.so` against pinned FFmpeg; enabling video adds `/opt/tensorfold/libexec/tfvideo` to the library search path. **Not measured on a Spark yet:** end-to-end video throughput for this checkpoint. A PDF request with PDF disabled returns `PDF inputs are off on this server`.
 
-## Images, video and PDF
-
-- **Images:** send an OpenAI `image_url` part with a JPEG, PNG or WebP data URL. `VISION_URLS=1` also allows public HTTPS URLs. `python3 tools/visioncheck.py` exercises the image path.
-- **Video:** `VIDEO=1 ./start.sh restart` adds `--vision-video-tokens` and exposes `libtfvideo.so` from `/opt/tensorfold/libexec/tfvideo`. The image compiles the library against pinned FFmpeg. **Not measured on a Spark yet:** end-to-end video throughput for this checkpoint.
-- **PDF:** `PDF=1 ./start.sh restart` adds `--vision-pdf`. The server uses PDFium to render pages and charges them against the image budget. With PDF off it returns `PDF inputs are off on this server`.
-
-## Verification
+## Verify the setup
 
 ```bash
-python3 tools/test_qwen4_recipe.py                                # offline launcher and checkpoint tests
-python3 tools/exact.py --prompts 2 --pad 1024                     # serial, drafts off, and concurrent replies
-python3 tools/context_boundary.py --context 1048576               # admission at and beyond the limit
-python3 tools/context_boundary.py --context 1048576 --fill-streams 2  # two full requests; use an idle server
+python3 tools/test_qwen4_recipe.py            # Offline recipe checks; no GPU or Docker needed
+BUILD_JOBS=3 scripts/prepare.sh --image-only  # Build or check the image without a checkpoint
+scripts/prepare.sh --verify-weights           # Verify SHA-256 for all 33 shards in the serving mount
+DRY_RUN=1 ./start.sh                          # Preview the launch command and memory budget
 ```
 
-The clients default to `http://127.0.0.1:8888`. Set `API_URL` for another host or `PORT` for another local port.
+Against a running server, `python3 tools/visioncheck.py` checks image input and `python3 tools/exact.py --prompts 2 --pad 1024` compares serial, non-drafted, and concurrent replies. To check the context limit, run this on an **idle** server:
 
-## Optional image hardening
+```bash
+python3 tools/context_boundary.py --context 1048576 --fill-streams 2
+```
 
-[`scripts/harden.sh`](scripts/harden.sh) builds a separate `-hardened-` tag and checks the binary and runtime libraries. `APT_UPGRADE` and `PIP_UPGRADE` are opt-in. The image does not get smaller because the base layers still contain the original files. No scanner runs as part of this step.
+All three profiles passed this check on a GB10: each concurrent request retrieved its own passphrase from 1,048,544 uncached input tokens and generated 32 more.
+
+For build details and benchmark commands, see the [operator guide](docs/qwen4-fp8.md); for all defaults, see [`scripts/config.sh`](scripts/config.sh). Optional [image hardening](scripts/harden.sh) removes unused packages under a separate `-hardened-` tag. The image does not get smaller because the base layers retain the files. No scanner runs in this step; `APT_UPGRADE` and `PIP_UPGRADE` are opt-in.
 
 ## Credits and licenses
 
-Recipe by [Mia’s AI Lab](https://github.com/MiaAI-Lab); native engine by [Ash Hart and the TensorFold contributors](https://github.com/ashhart/TensorFold); [Qwen4 port by John Rowley and contributors](https://github.com/robbert229/Qwen4-35B-A3B-Single-DGX-Spark-TensorFold/tree/76bb567c8d7904be8ec5d5f2b7d0bad676ad0a9e). The scripts use the [MIT license](LICENSE); the separately supplied [Qwen4 weights are Apache-2.0](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8/blob/4d35041fcd017a5608bd83bb65388757919d029c/LICENSE). See [CREDITS.md](CREDITS.md) and [NOTICE](NOTICE) for patch authorship and the engine, codec and NVIDIA container terms.
+Changes in this fork are © 2026 Nosia-ai. The fork builds on the [original single-Spark recipe by MiaAI-Lab](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold), [TensorFold by Ash Hart and contributors](https://github.com/ashhart/TensorFold), and the [Qwen4 port by John Rowley and contributors](https://github.com/robbert229/Qwen4-35B-A3B-Single-DGX-Spark-TensorFold/tree/76bb567c8d7904be8ec5d5f2b7d0bad676ad0a9e).
+
+The recipe scripts are [MIT-licensed](LICENSE). The separately supplied [Qwen weights are Apache-2.0](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8/blob/4d35041fcd017a5608bd83bb65388757919d029c/LICENSE). See [CREDITS.md](CREDITS.md) and [NOTICE](NOTICE) for patch authorship and third-party terms.
+
+[Changelog](CHANGELOG.md) · [Report a recipe issue](https://github.com/nosia-ai/Qwen4-35B-A3B-DGX-Spark/issues)

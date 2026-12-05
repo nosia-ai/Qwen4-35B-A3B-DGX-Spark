@@ -1,8 +1,7 @@
 # Credits
 
-This repository is a thin layer of scripts. Almost everything that makes it work was built by others. Its own work is
-licensed under the MIT License ([`LICENSE`](LICENSE)). The image `scripts/prepare.sh` builds also carries TensorFold's
-license files from the pinned checkout.
+[Nosia-ai](https://github.com/nosia-ai) maintains this fork of the [single-Spark recipe by MiaAI-Lab](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold).
+The recipe scripts and documentation are [MIT-licensed](LICENSE). The image built by `scripts/prepare.sh` also carries TensorFold’s license files.
 
 ## Model
 
@@ -35,29 +34,13 @@ license files from the pinned checkout.
   contributors; that code keeps TensorFold's licenses (see `NOTICE`). Patch by patch:
   - `0001-vision-nvidia-fp4-tower`: the CUDA vision tower loads NVIDIA's MXFP8 and NVFP4 vision linears, decoded to bf16 at load. MiaAI-Lab.
   - `0002-vision-image-tokens-16384`: image-token budget 16,384. MiaAI-Lab.
-  - `0003-kv-cache-fp8`: `--kv-cache fp8` for Flash Next, so five full 262,144-token windows fit; the fp8 reader keeps the next tile in registers and
-    the MTP head's cache stays bf16 while it fits (the v1.1.4 series' 0003 and 0005, rebased onto v1.2.7). MiaAI-Lab; the format is adapted from
-    MiaAI-Lab's GLM recipe patch `0038-glm-kv-fp8` in
+  - `0003-kv-cache-fp8`: adds `--kv-cache fp8`; the FP8 reader keeps the next tile in registers and
+    the MTP head's cache stays BF16 while it fits. MiaAI-Lab adapted the format from its GLM patch `0038-glm-kv-fp8` in
     [GLM-5.3-Flash-EXL3-2x-DGX-Sparks-TensorFold](https://github.com/MiaAI-Lab/GLM-5.3-Flash-EXL3-2x-DGX-Sparks-TensorFold).
   - `0004-prompt-mxfp8-tile`: prompt passes run the wide MXFP8 projections on a 128 x 128 tile (64 x 64 for short calls) with the block scales folded
-    into the weights (the v1.1.4 series' 0006 and 0015, ported to v1.2.7's qmmf lane; the 64 x 64 form is new). MiaAI-Lab, built on TensorFold's qmmf
-    kernels and fragment helpers by Ash Hart and the TensorFold contributors.
-- **The v1.1.4 series** (patches 0001 to 0017 on TensorFold v1.1.4, written by MiaAI-Lab, retired with the move to v1.2.7): v1.2.7 carries most of
-  what 0004 and 0006 to 0017 did in TensorFold's own code, written by Ash Hart and the TensorFold contributors; TensorFold's K32 prompt expert staging
-  is adapted from patch 0014 (credited in TensorFold's `THIRD_PARTY_NOTICES.md`). The series as it was: the prompt expert tile (0004), prefill kernels
-  (0006, 0014, 0015), sampled streams in the batched head and GPU top-k candidates (0007, 0008; the approach is Track B of MiaAI-Lab's DeepSeek recipe
-  [DeepSeek-V4.1-Flash-1017-4x-DGX-Sparks-TensorFold](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1017-4x-DGX-Sparks-TensorFold), patch 0021),
-  a round-cost model, n-gram rows of all lanes at once and host draws on threads (0009 to 0011), pending DeltaNet rows (0012), the `pread` n-gram reader
-  (0013, carrying forward the db281878 series' port of the Python engine's reader by the TensorFold Contributors), the shared expert on a side stream and
-  lane-batched DeltaNet (0016) and the running-product stop rule (0017, the db281878 series' rule).
-- **Earlier series on TensorFold db281878** (patches 0011 to 0015, 0021 and 0029 to 0031, on `main`, retired on this branch):
-  - NVIDIA FP4 support in the Zig engine (`0011` to `0015`): by MiaAI-Lab, as a port of TensorFold's Python implementation of the same formats (CSF scale
-    decoding, MXFP8 linears, the NVFP4 n-gram table and its read-ahead), written by the TensorFold Contributors, to the Zig engine and its CUDA kernels.
-    The engine's own new files say "Written for TensorFold by TensorFold Contributors".
-  - Free after drain and admission reclaim (`0029`), image prompts in the prompt cache (`0030`): by [tempeste](https://github.com/tempeste), on
-    TensorFold's prompt cache, lane host and vision input by Ash Hart and the TensorFold contributors. Both are built into TensorFold v1.1.4.
-  - Sliced fills one at a time (`0021`): by [BadAd84](https://github.com/BadAd84) (PR #53), rebased onto the FP4 engine by MiaAI-Lab.
-  - `TENSORFOLD_RANDOM_SEED` (`0031`): MiaAI-Lab; v1.1.4 has its own random-seed handling.
+    into the weights. MiaAI-Lab built the patch on TensorFold's qmmf kernels and fragment helpers by Ash Hart and the TensorFold contributors.
+- TensorFold credits MiaAI-Lab’s K32 prompt expert staging patch in its third-party notices.
+  The native image and video paths also draw on MiaAI-Lab’s vision patches and the Qwen vision code by Ash Hart and the TensorFold contributors.
 - **The Zig CUDA serving path and the CUDA family registry** were authored by Jürgen Schmied
   ([jschmied](https://github.com/jschmied)) in [TensorFold PR #443](https://github.com/ashhart/TensorFold/pull/443)
   (commit [`59e77e8`](https://github.com/ashhart/TensorFold/commit/59e77e8f4b875ce0e863a8c896fc8e424bc539ac)):
@@ -76,29 +59,6 @@ license files from the pinned checkout.
 - **[Zig](https://ziglang.org)** by the Zig Software Foundation and the Zig contributors (MIT): the language and
   compiler TensorFold's Zig engine is written in and built with (0.17.0).
 
-## Earlier patches on the Python engine
-
-This recipe no longer applies those patches (the serving path is the Zig engine). The people who authored them:
-
-- `0001-cuda-live-token-counters`: by MiaAI-Lab, submitted upstream as
-  [TensorFold #79](https://github.com/ashhart/TensorFold/pull/79). The recipe's earlier typed-tool-parameters patch
-  ([#75](https://github.com/ashhart/TensorFold/pull/75)) is part of TensorFold v0.3.6.3.
-- `0006-flash-next-prefill-rows`: a port of [TensorFold #40](https://github.com/ashhart/TensorFold/pull/40) by
-  **[MovieMaker93](https://github.com/MovieMaker93)**, rebased onto v0.3.6.3.
-- `0007-flash-next-copy-drafts`: uses TensorFold's own `CopyIndex` prompt-lookup index from its Qwen3.5 27B engine.
-- `0008-flash-next-vision`: builds on TensorFold's Qwen3.5/3.8 dense vision support, runs the vision tower from
-  Hugging Face transformers, and follows transformers' Qwen3.5 rotary index and Qwen3-VL's video processing.
-  Image and video input on the Zig engine is adapted from this patch and from patch 0009 (many images), both by
-  MiaAI-Lab, and from TensorFold's vision code by Ash Hart ([ashhart](https://github.com/ashhart)) and the
-  TensorFold contributors.
-- `0010-flash-next-draft-languages` (the optional language image, not built anymore): the language token lists come from
-  **Javier ([jvr0x](https://github.com/jvr0x))**'s language draft vocabularies for this model's vLLM recipe
-  ([MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark#84](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark/pull/84)),
-  built from each language's Wikipedia by token frequency.
-- `0002`-`0005`, `0007`-`0009`: by MiaAI-Lab.
-- FP8 KV (`KV_DTYPE=fp8`) is adapted from MiaAI-Lab's GLM recipe patch `0038-glm-kv-fp8` in
-  [GLM-5.3-Flash-EXL3-2x-DGX-Sparks-TensorFold](https://github.com/MiaAI-Lab/GLM-5.3-Flash-EXL3-2x-DGX-Sparks-TensorFold).
-
 ## Recipe
 
 - **[321sssrt-bit](https://github.com/321sssrt-bit)** authored the full-window admission fix and
@@ -108,7 +68,7 @@ This recipe no longer applies those patches (the serving path is the Zig engine)
   [PR #2](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Dual-DGX-Sparks-TensorFold/pull/2)): admission counted the draft
   window against `--context`, so a prompt plus `max_tokens` equal to the window was refused. The engine already keeps
   those rows beyond the window. The admission change in the engine patches and `tools/context_boundary.py` are theirs.
-- **[sparkDash](https://github.com/MiaAI-Lab/sparkDash)** by MiaAI-Lab: the Decode and Prefill benchmarks used for the earlier recipe. The Qwen4 measurements use `tools/bench_streams.py`.
+- **[sparkDash](https://github.com/MiaAI-Lab/sparkDash)** by MiaAI-Lab supplies the `binary_search` and hash-map workloads used in the [Qwen4 decode measurements](docs/qwen4-fp8.md#reproducing-single-stream-decode).
 - **[joernchen](https://github.com/joernchen)** asked for PDF document input in
   [#88](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold/pull/88), with a patch that rendered
   pages over PDFium with `libturbojpeg`. TensorFold v1.2.7 took the feature into its own server
@@ -124,10 +84,13 @@ This recipe no longer applies those patches (the serving path is the Zig engine)
   [#90](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold/pull/90), the video patch for the CUDA
   engine: `patches/0005` is theirs, re-based onto TensorFold v1.2.7 by MiaAI-Lab (the field layout had moved and the patch
   had to be re-split), with `VIDEO=1`, the pinned FFmpeg build and the tests MiaAI-Lab's.
-- The scripts (`start.sh`, `stop.sh`, `scripts/`) and the checks in `tools/` are MiaAI-Lab's. `client.py`,
+- MiaAI-Lab wrote the original launch scripts (`start.sh`, `stop.sh`, `scripts/`) and checks in `tools/`. `client.py`,
   `needle.py`, `toolcheck.py` and `prompt_reuse.py` are adapted from MiaAI-Lab's two-Spark recipe
   [GLM-5.3-Flash-EXL3-2x-DGX-Sparks-TensorFold](https://github.com/MiaAI-Lab/GLM-5.3-Flash-EXL3-2x-DGX-Sparks-TensorFold);
   `exact.py` is from MiaAI-Lab's Flash Next two-Spark TensorFold recipe.
+- The [upstream credits](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold/blob/4238157bcddc62d38cdab876be2eea94c8cca8aa/CREDITS.md)
+  document the retired patches, including prompt-cache work by [tempeste](https://github.com/tempeste), sliced fills by [BadAd84](https://github.com/BadAd84),
+  prefill rows by [MovieMaker93](https://github.com/MovieMaker93), and draft vocabularies by [Javier (jvr0x)](https://github.com/jvr0x).
 
 ## Runtime stack
 
@@ -149,9 +112,8 @@ This recipe no longer applies those patches (the serving path is the Zig engine)
   **[pypdfium2](https://pypdfium2.readthedocs.io/)** (pypdfium2 contributors): the `libpdfium.so` the image installs for
   `PDF=1`, pinned to pypdfium2 5.14.0's aarch64 wheel by SHA-256 in `scripts/config.sh`, with the wheel's own license
   files copied into the image. Loaded only when the server runs `--vision --vision-pdf`.
-- **[PyAV](https://github.com/PyAV-Org/PyAV)** (BSD-3-Clause), **[FFmpeg](https://ffmpeg.org/)** (LGPL) and
-  **[Pillow](https://python-pillow.org/)** (MIT-CMU): what the *Python* engine this recipe replaced decoded media with; the
-  CUDA build here runs none of them.
+- The base image also carries **[PyAV](https://github.com/PyAV-Org/PyAV)** (BSD-3-Clause) with its bundled
+  **[FFmpeg](https://ffmpeg.org/)** libraries (LGPL), and **[Pillow](https://python-pillow.org/)** (MIT-CMU). See [NOTICE](NOTICE).
 - **[Hugging Face Hub](https://huggingface.co/)**: model hosting, the `hf` CLI and `huggingface_hub` (Apache 2.0), and
   the [safetensors](https://github.com/huggingface/safetensors) format (Apache 2.0) the checkpoint ships in.
 - **[Docker](https://www.docker.com/)** and the
@@ -162,10 +124,6 @@ This recipe no longer applies those patches (the serving path is the Zig engine)
 ## Hardware
 
 - **[NVIDIA DGX Spark](https://www.nvidia.com/en-us/products/workstations/dgx-spark/)** (GB10 Grace Blackwell,
-  128 GB unified memory): every number in the README was measured on one.
-
-## README
-
-- Badges by [Shields.io](https://shields.io/).
+  128 GB unified memory): the hardware used for the [Qwen4 benchmarks](docs/qwen4-fp8.md).
 
 If you believe something here is missing or credited wrongly, please open an issue.
