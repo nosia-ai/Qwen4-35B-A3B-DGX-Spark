@@ -106,20 +106,20 @@ These Qwen4-35B-A3B-FP8 runs used temperature `0.7`, thinking enabled, and `top_
 
 | Workload | Concurrent streams | Aggregate decode (tok/s) | Per-stream decode (tok/s) | TTFT (ms) |
 | --- | ---: | ---: | ---: | ---: |
-| Code | 1 | 122.7 | 122.7 | 80 |
-| Code | 2 | 186.7 | 116.4 | 80 |
-| Structured | 1 | 251.5 | 251.5 | 38 |
-| Structured | 2 | 365.1 | 189.5 | 102 |
-| Prose | 1 | 103.0 | 103.0 | 38 |
-| Prose | 2 | 160.9 | 84.2 | 111 |
+| Code | 1 | 122.8 | 122.8 | 80 |
+| Code | 2 | 171.1 | 98.7 | 97 |
+| Structured | 1 | 248.1 | 248.1 | 39 |
+| Structured | 2 | 397.5 | 206.8 | 102 |
+| Prose | 1 | 96.2 | 96.2 | 41 |
+| Prose | 2 | 166.3 | 86.2 | 108 |
 
 #### Prefill by prompt size
 
 | Prompt size | Input tokens | Prefill (input tok/s) | TTFT |
 | --- | ---: | ---: | ---: |
-| 4k | 4,144 | 4,793.5 | 945 ms |
-| 8k | 8,243 | 4,972.9 | 1.74 s |
-| 16k | 16,435 | 4,890.5 | 3.44 s |
+| 4k | 4,146 | 4,865.8 | 933 ms |
+| 8k | 8,240 | 5,020.0 | 1.72 s |
+| 16k | 16,434 | 4,920.6 | 3.42 s |
 
 ## Configuration and operation
 
