@@ -29,7 +29,7 @@ curl -fsS http://127.0.0.1:8888/v1/models
 curl -fsS http://127.0.0.1:8888/health
 ```
 
-On first start, the launcher builds `tensorfold-qwen4-a3b:v1.2.7-93a2e93` from TensorFold v1.2.7 and the [Qwen4 patches](patches/qwen4/), checks the checkpoint, and sends a test chat request. With the defaults, `/v1/models` lists `Qwen4-35B-A3B-FP8` with `max_model_len: 1048576`, and `/health` reports `max_batch_size: 2`.
+On a fresh checkout, the launcher uses `fast-1m`. Its first start builds `tensorfold-qwen4-a3b:v1.2.7-93a2e93` from TensorFold v1.2.7 and the [Qwen4 patches](patches/qwen4/), checks the checkpoint, and sends a test chat request. With the defaults, `/v1/models` lists `Qwen4-35B-A3B-FP8` with `max_model_len: 1048576`, and `/health` reports `max_batch_size: 2`.
 
 ## Send a chat request
 
@@ -47,6 +47,22 @@ curl -fsS http://127.0.0.1:8888/v1/chat/completions \
 
 Read the reply from `choices[0].message.content`. This request turns thinking off so the short token budget goes to the answer.
 
+### Use OpenCode on the Spark
+
+For two concurrent coding sessions, use **`dflash2-1m`**. This lossy profile reuses the official FP8 checkpoint and requires the [pinned DFlash2 drafter](docs/qwen4-fp8.md#dflash2-on-the-same-nvfp4-target). Set `QWEN4_PROFILE=dflash2-1m` in `.env` next to `start.sh`, then run `./start.sh restart`.
+
+Run `opencode` in two terminals in this checkout. The [OpenCode V2 project config](opencode.json) selects `tensorfold/Qwen4-35B-A3B-FP8` at `http://127.0.0.1:8888/v1`. It enables tools, streams reasoning separately, and allows up to 32,768 output tokens within each session’s 1,048,576-token window. In another project, merge the `providers.tensorfold` entry into its `opencode.json` and select the model with `/models`.
+
+| One Spark, two active requests | `dflash2-1m` | Higher-fidelity MTP control (BF16 KV) |
+| --- | ---: | ---: |
+| Short RigMark prompts, aggregate generated tok/s | 202.9 | 102.5 |
+| Same short prompts, per-stream decode tok/s | 111.6 | 54.2 |
+| Uncached coding prompts, aggregate generated tok/s | 155.6 | 97.3 |
+| Four judged repairs, two at a time (14/14 checks on both profiles) | 89.8 s | 127.9 s |
+| Two full-window retrievals, 1,048,544 uncached input + 32 generated tokens each | 759.4 s | 1,347.4 s |
+
+The short RigMark replies used all 256 tokens for reasoning. In the separate OpenCode test, both sessions read a file, edited it and ran `./check`; both printed `Public tests passed`. See the [generated code, tool-call results and prompt-logprob checks](docs/qwen4-fp8.md#two-concurrent-coding-sessions).
+
 ### Connect Nosia
 
 For a [Nosia deployment](https://github.com/nosia-ai/nosia#configuration) using an external chat backend, set these values in **Nosia’s environment**:
@@ -60,11 +76,15 @@ Replace `<spark-address>` with a hostname or IP reachable from Nosia’s contain
 
 ## Choose a serving profile
 
-All three profiles load the same read-only checkpoint and support two full context windows:
+The three `-1m` profiles load the same read-only checkpoint and support two full context windows:
 
 - **`fast-1m` (default):** Keeps Qwen’s block-FP8 routed experts and BF16 output head, converts dense projections to MXFP8, and uses the model’s own multi-token prediction (MTP) head to propose tokens.
 - **`nvfp4-1m`:** Converts the main routed experts and attention projections to four bits in memory. It uses tuned MTP, so no additional weights are needed.
 - **`dflash2-1m`:** Uses the same NVFP4 target, with a separate [RadixArk DFlash2 drafter](docs/qwen4-fp8.md#dflash2-on-the-same-nvfp4-target) to propose tokens. Download the pinned drafter first; set `DFLASH2_DIR` if it’s outside the default Hub cache.
+
+For eight concurrent requests, **`QWEN4_PROFILE=fp8-mtp-c8 ./start.sh restart`** serves eight **147,456-token** windows with Qwen’s original FP8 expert weights and scales, checkpoint BF16 projections and BF16 KV. It uses Qwen’s own MTP head. The [eight-lane comparison](docs/qwen4-fp8.md#eight-request-serving-on-one-spark) uses SparkModelBench end-to-end throughput, which includes prefill and scheduling. `fp8-dflash2-c8` is the comparison profile with the external drafter and MXFP8 dense projections.
+
+The [complete local run](docs/qwen4-fp8.md#complete-sparkmodelbench-run) scored **71.9 SparkIndex** at the board’s **lossless** tier. It generated **213.91 aggregate tok/s at C8** (30.85 tok/s per stream during decode), passed all 24 long-context needles and earned full distribution-fidelity credit. That is **15.9% higher C8** than [published Nosia](https://enntity.github.io/sparkmodelbench/?model=Qwen4-35B-A3B), but **8.3 points lower overall**. The calibrated leader scored **92.7** and **431.44 C8**.
 
 Select a profile when restarting, for example `QWEN4_PROFILE=dflash2-1m ./start.sh restart`. To keep that choice for future starts, set `QWEN4_PROFILE` in `.env`.
 
@@ -108,9 +128,9 @@ Set `KEY=value` in `.env` next to `start.sh`, or export settings in the shell (t
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `HOST` / `PORT` | `0.0.0.0` / `8888` | Listen on all interfaces. Set `HOST=127.0.0.1` for clients on the Spark only. |
-| `CONTEXT` | `1048576` | Maximum prompt plus output tokens per request. |
-| `PARALLEL` | `2` | Number of simultaneous requests. Use `auto` to let TensorFold choose after loading. |
-| `KV_DTYPE` | `fp8` | Precision of the attention cache; `bf16` needs more memory. |
+| `CONTEXT` | `1048576` (`147456` on `-c8`) | Maximum prompt plus output tokens per request. |
+| `PARALLEL` | `2` (`8` on `-c8`) | Number of simultaneous requests. Use `auto` to let TensorFold choose after loading. |
+| `KV_DTYPE` | `fp8` (`bf16` on `-c8`) | Precision of the attention cache; `bf16` needs more memory. |
 | `DRAFTS` / `THINKING` | `1` / `1` | Enable speculative decoding and reasoning. Reasoning tokens count toward `max_tokens`. |
 | `VISION` | `1` | Accept JPEG, PNG, or WebP data URLs in `image_url` parts. `VISION_URLS=1` also permits public HTTPS URLs. |
 | `VIDEO` | `0` | `VIDEO=1 ./start.sh restart` enables video input with `--vision-video-tokens`. Requires vision. |
@@ -133,7 +153,7 @@ Against a running server, `python3 tools/visioncheck.py` checks image input and 
 python3 tools/context_boundary.py --context 1048576 --fill-streams 2
 ```
 
-All three profiles passed this check on a GB10: each concurrent request retrieved its own passphrase from 1,048,544 uncached input tokens and generated 32 more.
+All three `-1m` profiles passed this check on a GB10: each concurrent request retrieved its own passphrase from 1,048,544 uncached input tokens and generated 32 more.
 
 For build details and benchmark commands, see the [operator guide](docs/qwen4-fp8.md); for all defaults, see [`scripts/config.sh`](scripts/config.sh). Optional [image hardening](scripts/harden.sh) removes unused packages under a separate `-hardened-` tag. The image does not get smaller because the base layers retain the files. No scanner runs in this step; `APT_UPGRADE` and `PIP_UPGRADE` are opt-in.
 

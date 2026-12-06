@@ -1,0 +1,33 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "tensorfold/Qwen4-35B-A3B-FP8",
+  "providers": {
+    "tensorfold": {
+      "name": "TensorFold on DGX Spark",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "env": ["TENSORFOLD_API_KEY"],
+      "settings": {
+        "baseURL": "http://127.0.0.1:8888/v1",
+        "headerTimeout": 1800000,
+        "chunkTimeout": 1800000
+      },
+      "models": {
+        "Qwen4-35B-A3B-FP8": {
+          "capabilities": {
+            "tools": true,
+            "input": ["text"],
+            "output": ["text"]
+          },
+          "compatibility": {
+            "reasoningField": "reasoning_content",
+            "maxTokensField": "max_tokens"
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 32768
+          }
+        }
+      }
+    }
+  }
+}

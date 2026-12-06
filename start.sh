@@ -8,6 +8,7 @@
 #   ./start.sh restart                 # stop, then start again; the new arguments are checked before stopping
 #   QWEN4_PROFILE=nvfp4-1m ./start.sh restart  # opt in to in-memory 4-bit requantization of the local FP8 weights
 #   QWEN4_PROFILE=dflash2-1m ./start.sh restart # same NVFP4 target with the pinned local DFlash2 drafter
+#   QWEN4_PROFILE=fp8-mtp-c8 ./start.sh restart # eight 147,456-token windows, official weight precision and BF16 KV
 #   ./start.sh restart --parallel 2 --context 131072
 #   CONTEXT=131072 ./start.sh restart  # a shorter window leaves more of the KV pool to the other streams
 #   DRAFTS=0 ./start.sh restart        # disable speculative decoding (--no-drafts)

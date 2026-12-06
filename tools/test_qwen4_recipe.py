@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,12 @@ class Qwen4Recipe(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
+        # The launchers read .env from their own directory. Keep the operator's active profile out of these fixtures.
+        self.recipe = self.home / "recipe"
+        shutil.copytree(ROOT / "scripts", self.recipe / "scripts", ignore=shutil.ignore_patterns("local.sh", "__pycache__"))
+        for launcher in ("start.sh", "stop.sh"):
+            shutil.copy2(ROOT / launcher, self.recipe)
+        (self.recipe / "patches").symlink_to(ROOT / "patches", target_is_directory=True)
         self.model = self.home / "models/hf/Qwen4-35B-A3B-FP8"
         self.model.mkdir(parents=True)
         docker = self.home / "docker"
@@ -30,7 +37,7 @@ class Qwen4Recipe(unittest.TestCase):
         self.env = {"HOME": str(self.home), "PATH": f"{self.home}:{os.environ['PATH']}"}
 
     def run_script(self, *args, **env):
-        return subprocess.run(args, cwd=ROOT, env={**self.env, **env}, text=True,
+        return subprocess.run(args, cwd=self.recipe, env={**self.env, **env}, text=True,
                               capture_output=True, timeout=30)
 
     def test_flat_download_and_server_defaults(self):
@@ -88,6 +95,51 @@ class Qwen4Recipe(unittest.TestCase):
                 self.assertIn("TF_FLASHNEXT_NVFP4_ATTENTION", result.stderr)
                 self.assertFalse((self.home / "docker.calls").exists())
 
+    def test_fp8_dflash2_c8_uses_official_experts_bf16_kv_and_eight_lanes(self):
+        settings = ('source scripts/config.sh; printf "%s\\n" "$MODEL_ID@$MODEL_REVISION" '
+                    '"$IMAGE" "$DRAFT_KIND" "$DFLASH2_DIR" "$PORT $CONTEXT $PARALLEL $KV_DTYPE" '
+                    '"$QUANT_LABEL" "${RECIPE_PATCHES[@]##*/}"')
+        profile = {"QWEN4_PROFILE": "fp8-dflash2-c8"}
+        r = self.run_script("bash", "-euc", settings, **profile)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        model, image, draft, drafter_dir, geometry, precision, *patches = r.stdout.splitlines()
+        self.assertEqual(model, "Qwen/Qwen4-35B-A3B-FP8@4d35041fcd017a5608bd83bb65388757919d029c")
+        self.assertIn("fp8-dflash2", image)
+        self.assertEqual(draft, "DFlash2")
+        self.assertTrue(drafter_dir.endswith("snapshots/cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7"))
+        self.assertEqual(geometry, "8888 147456 8 bf16")
+        self.assertIn("block-128 FP8 experts", precision)
+        self.assertIn("0021-qwen4-dflash2.patch", patches)
+        self.assertFalse(any(p.startswith(("0018-", "0019-", "0020-")) for p in patches))
+        custom = self.run_script("bash", "-euc", settings, CONTEXT="65536", PARALLEL="4", **profile)
+        self.assertEqual(custom.returncode, 0, custom.stderr)
+        self.assertEqual(custom.stdout.splitlines()[4], "8888 65536 4 bf16")
+        bad = self.run_script("bash", "start.sh", "restart", TF_FLASHNEXT_NVFP4_ATTENTION="both", **profile)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("TF_FLASHNEXT_NVFP4_ATTENTION", bad.stderr)
+        self.assertFalse((self.home / "docker.calls").exists())
+
+    def test_fp8_mtp_c8_keeps_the_checkpoint_projections_and_scores_the_full_prompt(self):
+        env = {"QWEN4_PROFILE": "fp8-mtp-c8"}
+        settings = ('source scripts/config.sh; printf "%s\\n" "$IMAGE" "$DRAFT_KIND" '
+                    '"$PORT $CONTEXT $PARALLEL $KV_DTYPE" "$TF_FLASHNEXT_DENSE_MXFP8 $TF_FLASHNEXT_ATTN_LANES" '
+                    '"$QUANT_LABEL" "${RECIPE_PATCHES[@]##*/}"')
+        r = self.run_script("bash", "-euc", settings, **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        image, draft, geometry, precision, label, *patches = r.stdout.splitlines()
+        self.assertIn("fp8-mtp-c8", image)
+        self.assertEqual(draft, "MTP")
+        self.assertEqual(geometry, "8888 147456 8 bf16")
+        self.assertEqual(precision, "0 1")
+        self.assertIn("checkpoint BF16 projections", label)
+        self.assertIn("0022-flashnext-prompt-logprobs.patch", patches)
+        self.assertFalse(any(p.startswith(("0018-", "0020-")) for p in patches))
+        launch = self.run_script("bash", "start.sh", DRY_RUN="1", **env)
+        self.assertEqual(launch.returncode, 0, launch.stderr)
+        self.assertIn("--parallel 8", launch.stdout)
+        self.assertNotIn("/drafter", launch.stdout)
+        self.assertIn("needs ~94", launch.stdout + launch.stderr)
+
     def test_dflash2_profile_uses_read_only_drafter_files_and_the_same_target(self):
         blob_dir = self.home / 'draft blobs, "local"'
         snapshot = self.home / "draft snapshot"
@@ -122,6 +174,14 @@ class Qwen4Recipe(unittest.TestCase):
         self.assertIn("--no-drafts", r.stdout)
         self.assertNotIn("/drafter", r.stdout)
 
+    def test_dflash2_1m_builds_the_target_prompt_scorer(self):
+        result = self.run_script("bash", "-euc", 'source scripts/config.sh; printf "%s\\n" "${RECIPE_PATCHES[@]##*/}"',
+                                 QWEN4_PROFILE="dflash2-1m")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        patches = result.stdout.splitlines()
+        self.assertIn("0021-qwen4-dflash2.patch", patches)
+        self.assertEqual(patches.count("0022-flashnext-prompt-logprobs.patch"), 1)
+
     def test_dflash2_missing_drafter_fails_before_replacing_a_server(self):
         (self.model / "config.json").write_text("{}")
         r = self.run_script("bash", "start.sh", "restart", QWEN4_PROFILE="dflash2-1m", PREPARE="0")
@@ -144,13 +204,15 @@ class Qwen4Recipe(unittest.TestCase):
                         check_qwen4.check_drafter(self.home)
                     (self.home / name).write_bytes(data)
 
-    def test_single_stream_defaults_and_legacy_overrides(self):
+    def test_proposal_defaults_and_explicit_overrides(self):
         settings = 'source scripts/config.sh; echo "${TF_FLASHNEXT_DRAFT_RANKED:-0} ${TF_FLASHNEXT_NVFP4_SMALL_OUT:-0}"'
         fast = {"QWEN4_PROFILE": "nvfp4-1m"}
+        c8 = {"QWEN4_PROFILE": "fp8-mtp-c8"}
         for env, expected in (({}, "0 0"), (fast, "32768 1"),
                               ({**fast, "TF_FLASHNEXT_DRAFT_RANKED": "0"}, "0 1"),
                               ({**fast, "TF_FLASHNEXT_NVFP4_SMALL_OUT": "0"}, "32768 0"),
-                              ({**fast, "TF_FLASHNEXT_NVFP4_ATTENTION": "input"}, "0 0")):
+                              ({**fast, "TF_FLASHNEXT_NVFP4_ATTENTION": "input"}, "0 0"),
+                              (c8, "0 0"), ({**c8, "TF_FLASHNEXT_DRAFT_RANKED": "32768"}, "32768 0")):
             with self.subTest(env=env):
                 result = self.run_script("bash", "-ec", settings, **env)
                 self.assertEqual(result.returncode, 0, result.stderr)

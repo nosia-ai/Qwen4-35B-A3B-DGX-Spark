@@ -262,6 +262,102 @@ An earlier A/B on a single trial binary changed only the draft source: MTP measu
 
 [Patch 0021](../patches/qwen4-dflash2/0021-qwen4-dflash2.patch) adapts the [keys Flash Next adapter](https://github.com/drowzeys/keys-TF-Qwen4-35B-NVFP4-DFlash2-DGX-Spark/tree/ee5c8696a4615ddda52bf6eb9182343284aed9f6) to the recipe's TensorFold v1.2.7 Qwen4 port. The keys and [tonyd2wild](https://github.com/tonyd2wild/Qwen4-35B-A3B-DGX-Spark/tree/404deca762b881913e663f5ddf51e627308402c4) recipes use newer TensorFold code at `c05d9ff3`. Keys' published speeds use a different NVFP4 target, a 65,536-token context and 600-token Rust and essay tasks; the figures here were measured locally.
 
+### Two concurrent coding sessions
+
+For two OpenCode sessions, the fastest tested profile that passed all four coding tasks was **`dflash2-1m` with `TF_FLASHNEXT_PROMPT_MX128=1024`** (the profile default). Set `QWEN4_PROFILE=dflash2-1m` in the local `.env` to keep it across `./start.sh restart`. The packaged image (`ea20e03d165d`) uses the same local official FP8 download, in-memory NVFP4 routed experts and attention projections, other large projections in MXFP8, a BF16 output head and FP8 KV. Each lane has its own 1,048,576-token window.
+
+| One Spark, two active requests | DFlash2, final restart | Higher-fidelity MTP control |
+| --- | ---: | ---: |
+| [Short RigMark C2](https://github.com/Enntity/sparkmodelbench/tree/3d80dc3554130ed6a2862eaf8b2f209e9a08796b), aggregate generated tok/s | 202.925 | 102.485 |
+| Short C2 per-stream decode, tok/s | 111.635 | 54.207 |
+| Short C2 median time to first token | 0.152 s | 0.211 s |
+| Six uncached coding prompts in pairs, aggregate generated tok/s | 155.56 | 97.30 |
+| Wall time for all four judged coding tasks, two at a time | 89.8 s | 127.9 s |
+| Wall time for two cold, full-window retrievals | 759.4 s | 1,347.4 s |
+
+Each short RigMark round produced **512 tokens** (two replies × 256); on DFlash2 each request reused 41 prompt tokens and reached the cap during reasoning, before a visible answer. The uncached run used different prompts. All **1,536 generated IDs** matched across the scored trial, the packaged image and the final restart. The preceding packaged run measured **203.84** on short RigMark C2 and **153.72** on the uncached workload.
+
+| Concurrent RigMark repairs | Generated tokens per task | Wall time for both | Independent checks |
+| --- | ---: | ---: | ---: |
+| Python expiry / Node idempotency | 976 / 2,898 | 25.4 s | 6/6 |
+| Go worker pool / Go transfer ledger | 1,967 / 3,259 | 64.4 s | 8/8 |
+
+All four tasks added regression tests and finished normally: **9,100 generated tokens**, **28 model turns**. The Go acceptance commands reported `ok  rigmark.example/pool  1.073s` and `ok  rigmark.example/ledger  1.014s`.
+
+Two concurrent OpenCode 2.4.4 sessions each read a file, edited it and ran `./check` in its own checkout. One fixed the midnight wrap with `return (end - start) % 1440`; the other fixed JSON Pointer escaping and the empty root. Both commands printed `Public tests passed`; independent judges passed four cases per edit. The sessions took **7.55 s** and **8.21 s**. A separate streamed tool check preserved the integer and array in `add_tags({"doc_id":42,"tags":["urgent","finance","q3"]})` and returned the tool's confirmation `TAGGED-58213-KESTREL`.
+
+**Both windows full on the same restart.** Each request used exactly **1,048,544 uncached input tokens + 32 generated**. Both were observed running. With seed `2915170694`, `gentle-island-1787` had a **374.14 s** time to first token and **0.0805 tok/s** after that; `cold-weaver-7834` had a **757.93 s** time to first token and **27.23 tok/s** after that. The first request's 385.15 s decode interval included the second request's 383.79 s prefill. Both finished in **759.43 s** (**64 generated tokens / 759.43 s = 0.0843 tok/s** including both cold prefills). Minimum host `MemAvailable` was **32.87 GiB**. The test ignores EOS to exercise the last 32 positions; both replies began with their own passphrase.
+
+The [published C2 comparisons](https://enntity.github.io/sparkmodelbench/?model=Qwen4-35B-A3B&sort=quality) are **193.52 aggregate tok/s** for lossy Nosia and **135.65** for calibrated Kindling at 1M context. The 11/12 quality leader reports **178.87** at 262,144 tokens. These are short-prompt rates at the indicated configured window, not decode rates with a million tokens already in each lane.
+
+**Scoring and precision.** The lossy image returned **55,671 finite prompt scores**: short/32K NLL **1.331827 / 0.624399**, about **0.0162 / 0.0171 nats** above the published anchors. An independent check exported the unpruned BF16 target head on the production CUDA kernels, then normalized all 248,320 logits in FP64 on the CPU. Across 932 positions, the largest difference from the HTTP prompt logprobs was **0.00000391 nats**. On this profile `/v1/decisions` uses the ordinary MXFP8 kernels rather than the optimized generation prefill path. For example, the same label after 71 tokens scored **−19.125011** in generation and **−15.312857** in decisions; each agreed with its own raw logits. Turning off the optimized prompt kernel made the endpoints agree, but yielded only **3/4 coding tasks**: the Go ledger passed its functional tests and failed `gofmt`. That configuration reached **199.32** on short C2.
+
+The higher-precision comparison used the same local official download, BF16 KV and the checkpoint's dense projections, with only layers 34 and 35's routed experts converted to NVFP4 (mask `0c00000000`). The mask was frozen on a separate calibration split. On 1,024 held-out positions, comparing all 248,320 logits at each position gave mean KL **0.002315 nats**, document-bootstrap upper bound **0.003018**, and p95 **0.007398**; the top token matched the reference **1,004/1,024** times. Converting *all* routed layers with the other settings held fixed gave mean KL **0.075674** and **911/1,024** top-token matches.
+
+With the frozen mask, MTP and DFlash2 returned the same **1,536 generated IDs** on the uncached coding prompts. MTP measured **97.31 aggregate tok/s**, DFlash2 **96.58** and **96.71** on two restarts; bracketing runs with DFlash2 and zero converted layers measured **88.91** and **91.35**. The MTP control passed both OpenCode edits and all four coding tasks, finishing the two pairs in **31.2 s** and **96.6 s**. Its short/32K NLL was **1.318305 / 0.608210**.
+
+The BF16-KV control also retrieved `silver-river-6309` and `steady-quilt-8904` with both windows full (seed `1493148170`). Each request used **1,048,544 uncached prompt tokens + 32 generated**. TTFT was **675.6 / 1,341.3 s**, decode **4.02 / 5.22 tok/s**, combined wall time **1,347.4 s**, and minimum host `MemAvailable` **7.28 GiB**. This run used text-only serving, a 1 GiB prompt cache and a 6 GiB reserve.
+
+## Eight-request serving on one Spark
+
+```bash
+QWEN4_PROFILE=fp8-mtp-c8 ./start.sh restart
+curl -fsS http://127.0.0.1:8888/v1/models
+curl -fsS http://127.0.0.1:8888/v1/load
+```
+
+`fp8-mtp-c8` serves `Qwen4-35B-A3B-FP8` with **eight fixed lanes**, **147,456 tokens per request** and **BF16 KV**. The preflight budgets 94 GiB with vision on; at load TensorFold reported 41.41 GiB for the model and 3.96 GiB per full lane. It preserves the checkpoint's routed expert bytes and block scales, dense projections and output head. Qwen's own MTP head proposes tokens; the target verifies them. The context includes the reply: it fits the largest measured two-hop needle prompt (144,573 tokens) plus the suite's 2,048-token output budget. All four scored prefill depths fit; the optional 262,144-token prefill does not.
+
+**Matched controls**, one GB10 on port `8888`. RigMark generated **256 tokens per request** at every level, with three rounds per level. C1, C4 and C8 below are median **actual generated tokens / total elapsed seconds**, including prompt processing and queuing. The last column is per-stream decode after the first token. The C4 column here is the short concurrency workload, distinct from the suite’s staggered long-prompt C4 test.
+
+| Target / draft / KV | Lanes × context | C1 | C4 | C8 | C8 per-stream decode |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| NVFP4 experts and attention, MXFP8 dense / DFlash2 / FP8 | 2 × 1,048,576 | 128.26 | 184.13 | 190.90 | 103.13 |
+| Same lossy target, drafter and KV | 8 × 147,456 | 128.29 | 242.38 | 285.55 | 42.56 |
+| Official FP8 experts, MXFP8 dense / DFlash2 / BF16 | 8 × 147,456 | 90.20 | 172.18 | 188.04 | 30.53 |
+| Official FP8 experts, MXFP8 dense / MTP / BF16 | 8 × 147,456 | 80.95 | 171.73 | 215.76 | 30.59 |
+| Official FP8 experts, checkpoint BF16 dense / MTP / BF16, native QSA/DeltaNet rounding | 8 × 147,456 | 67.03 | 152.46 | 219.44 | 31.52 |
+| Same weights and KV, tiled QSA/DeltaNet prefill, 32,768 MTP proposal rows | 8 × 147,456 | 62.25 | 145.61 | 213.58 | 29.63 |
+| Same trial image, original 79,591 MTP proposal rows | 8 × 147,456 | 68.22 | 154.08 | **220.84** | 31.13 |
+
+Admitting eight requests on the **same NVFP4 target** increased C8 by 49.6%; median C8 time to first token fell from 4.269 to 0.571 s. The eight-lane MTP control with original weights generated 2,048 tokens in each C8 round. The two-lane run’s higher per-stream decode rate describes the streams that were *already running*. It doesn’t count the time the other requests waited.
+
+The `fp8-mtp-c8` default uses the original proposal list (`TF_FLASHNEXT_DRAFT_RANKED=0`). It reached 0.651 s median C8 TTFT. Both fresh restarts reused a median of 41 template tokens, and all 45 streamed output hashes and finish reasons agreed across list sizes. A CPU image build overlapped the 32K-list trial, so the 7.26 tok/s difference cannot be attributed entirely to the list. Repeating the 32K-list workload after its prompts were cached gave 232.34 tok/s with 150 median reused tokens; pinning it to the performance cores gave 232.36 tok/s under the same warm-prefix conditions.
+
+Two changes to draft verification were also timed. With MXFP8 dense weights, grouping DFlash2 verification into a causal frame raised C8 from 188.04 to 198.74 tok/s; MTP reached 215.76 on that target. With checkpoint BF16 dense weights and native QSA/DeltaNet rounding, replaying a shared CUDA graph for MTP verification gave 217.11 tok/s against 219.44 without it. Neither trial changed the selected profile.
+
+The comparison uses [SparkModelBench `3d80dc35`](https://github.com/Enntity/sparkmodelbench/tree/3d80dc3554130ed6a2862eaf8b2f209e9a08796b) with both pinned submodules, `--effort low --comparison-id qwen4-35b-a3b-sparkqwen --trial nosia-c8-20261206-073d53`. To reproduce the native-rounding control, use `fast-1m` with `CONTEXT=147456 PARALLEL=8 KV_DTYPE=bf16 TF_FLASHNEXT_DENSE_MXFP8=0 TF_FLASHNEXT_QSA_TC=0 TF_FLASHNEXT_GDN_WY=0 TF_FLASHNEXT_ATTN_LANES=1`.
+
+The board defines **lossless** by official target-weight precision and BF16/FP16 KV; **calibrated** requires a calibrated checkpoint or a low-KL calibrated overlay. The eight-lane MTP profile with default precision meets the former definition. A shorter context or a smaller *proposal* vocabulary does not calibrate the target. Measured short- and 32K-prompt NLL are separate from the metadata tier.
+
+**Prompt-score check.** [Patch 0022](../patches/qwen4-c8/0022-flashnext-prompt-logprobs.patch) implements `/v1/completions` `prompt_logprobs` on the single-GPU target. The first token has no prior context. Each remaining token is scored from the preceding hidden state using the full 248,320-column head, including transitions between prompt chunks. The scorer reuses 32 rows of the existing round buffer (15.16 MiB of BF16 logits at a time). A saved prefix has no prompt scores, so a scoring request starts at row zero.
+
+On the official-weight MTP trial, the frozen corpus (`123bf1032502…`) gave **1.316962 NLL on 24,205 short tokens** and **0.608208 NLL on 31,466 long tokens** (31,498-token prompt). Both buckets had zero non-finite scores. The differences from the published anchors were +0.001362 and +0.000908 nats, within the ±0.015 deadband. Across six next-token checks, the returned scores agreed within 0.000001 nats with the independent `/v1/decisions` label probability times its full-vocabulary label mass. Replaying a prompt produced identical scores.
+
+### Complete SparkModelBench run
+
+On 2026-12-06, all seven lanes ran against one `fp8-mtp-c8` server (`b5c8d8aa8f8a`) on port `8888`. The pinned scorer gave **71.9 SparkIndex** using the published anchors. The [published results](https://enntity.github.io/sparkmodelbench/?model=Qwen4-35B-A3B) and the local run compare as follows:
+
+| One DGX Spark | Precision tier | SparkIndex | C4 aggregate tok/s | C8 aggregate tok/s |
+| --- | --- | ---: | ---: | ---: |
+| This recipe, `fp8-mtp-c8` (local) | lossless | 71.9 | 149.12 | 213.91 |
+| Nosia (published) | lossy | 80.2 | 194.96 | 184.58 |
+| SparkQwen Strict (published) | lossless | 74.5 | 110.57 | 152.18 |
+| Alssndr0/vLLM (published, different NVFP4 target) | calibrated | 92.7 | 280.83 | 431.44 |
+
+Each of the three local C8 rounds generated **2,048 tokens** (eight requests × 256); the median stream decoded at **30.85 tok/s**, with **0.698 s** median time to first token. The C8 rate is **15.9% above published Nosia**, but the weighted concurrency pillar rounds to **4.1/8** for both because it also counts C4. The earlier **220.84** result was a separate trial. All 508 greedy output IDs matched between drafts off, serial MTP and eight simultaneous MTP requests before this run.
+
+| Pillar | Points | What the local receipt measured |
+| --- | ---: | --- |
+| Quality | 20.7/25 | 10/12 tasks passed; `statement-redact` exhausted its token cap and `security-boundary` failed its checks. |
+| Fidelity | 20.0/20 | 24/24 two-hop needles; 55,671 finite prompt scores with short/long NLL of 1.316962/0.608208. |
+| Staggered C4 | 15.7/20 | All streams completed; 29.92 s median wall, 0.91 s maximum visible gap. |
+| Prefill | 6.3/15 | Cold 8K/32K/64K/128K: 4,698/4,623/4,544/4,439 input tok/s. All 12 cold requests and all 12 immediate replays reported zero cached tokens. At 32K, replay took 7.266 s versus 7.088 s cold. |
+| Decode | 5.2/12 | 85.18 code, 57.54 prose and 78.31 structured tok/s; 12/15 output gates passed (2/5 on code). |
+| Concurrency | 4.1/8 | C1/C2/C4/C8: 65.73/96.30/149.12/213.91 aggregate generated tok/s. Eight active lanes were observed; minimum host memory available was 36.0 GiB. |
+
+The local receipt directory is `$HOME/.cache/qwen4-smb-c8.vfIRekfm/fp8-packaged8/` on the measurement host. It contains `CARD.md`, `result.json` (SHA-256 `420afad545928e42d1f2481ef6b645ed4a342ee1abac31524eef032ef1e2c589`), the raw lane outputs and `SHA256SUMS`. From that directory `sha256sum --check SHA256SUMS` verifies all 27 listed files. The local run has not been submitted to the board.
+
 ## Dependency check (2026-12-05)
 
 [TensorFold v1.3.10](https://github.com/ashhart/TensorFold/releases/tag/v1.3.10) is newer than the v1.2.7 build here. Its native Qwen4 MoE path recognizes [packed TFQ experts](https://github.com/ashhart/TensorFold/blob/v1.3.10/zig/src/native/cuda_open.zig); its other [Flash Next CUDA path](https://github.com/ashhart/TensorFold/blob/v1.3.10/zig/src/families/flashnext/cuda_prompt_wt.zig) is compiled for 48 layers and hidden size 2,560. Neither is a drop-in for this 40-layer, hidden-size-2,048 block-FP8 checkpoint. The Qwen4 patch series does not apply cleanly to that tag. The [FP8 port](https://github.com/robbert229/Qwen4-35B-A3B-Single-DGX-Spark-TensorFold/commit/76bb567c8d7904be8ec5d5f2b7d0bad676ad0a9e) and Qwen's checkpoint are both at their latest published `main` revisions as of this check.

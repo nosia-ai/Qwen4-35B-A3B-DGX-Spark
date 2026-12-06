@@ -45,22 +45,34 @@ _image=tensorfold-qwen4-a3b
 _container=qwen4-35b-a3b-tf
 DRAFT_KIND=MTP
 WEIGHTS_GIB="${WEIGHTS_GIB:-41}"
-export TF_FLASHNEXT_DENSE_MXFP8="${TF_FLASHNEXT_DENSE_MXFP8:-1}"
 case "$QWEN4_PROFILE" in
-  fast-1m)
-    [[ "${TF_FLASHNEXT_NVFP4_ATTENTION:-0}" == 0 ]] || die "TF_FLASHNEXT_NVFP4_ATTENTION needs QWEN4_PROFILE=nvfp4-1m"
-    [[ "${TF_FLASHNEXT_DRAFT_RANKED:-0}" == 0 ]] || die "TF_FLASHNEXT_DRAFT_RANKED needs QWEN4_PROFILE=nvfp4-1m"
-    [[ "${TF_FLASHNEXT_NVFP4_SMALL_OUT:-0}" == 0 ]] || die "TF_FLASHNEXT_NVFP4_SMALL_OUT needs QWEN4_PROFILE=nvfp4-1m"
+  fast-1m|fp8-dflash2-c8|fp8-mtp-c8)
+    [[ "${TF_FLASHNEXT_NVFP4_ATTENTION:-0}" == 0 ]] || die "TF_FLASHNEXT_NVFP4_ATTENTION needs an NVFP4 target"
+    [[ "${TF_FLASHNEXT_NVFP4_SMALL_OUT:-0}" == 0 ]] || die "TF_FLASHNEXT_NVFP4_SMALL_OUT needs an NVFP4 target"
     QUANT_LABEL="block-128 FP8 experts"
+    if [[ "$QWEN4_PROFILE" != fast-1m ]]; then
+      : "${CONTEXT:=147456}" "${PARALLEL:=8}" "${KV_DTYPE:=bf16}"
+    fi
+    if [[ "$QWEN4_PROFILE" == fp8-mtp-c8 ]]; then
+      _image+=-fp8-mtp-c8
+      export TF_FLASHNEXT_DENSE_MXFP8="${TF_FLASHNEXT_DENSE_MXFP8:-0}"
+      export TF_FLASHNEXT_ATTN_LANES="${TF_FLASHNEXT_ATTN_LANES:-1}"
+      # The original MTP proposal list was faster in the eight-request sweep.
+      export TF_FLASHNEXT_DRAFT_RANKED="${TF_FLASHNEXT_DRAFT_RANKED:-0}"
+      [[ "$TF_FLASHNEXT_DRAFT_RANKED" == 0 || "$TF_FLASHNEXT_DRAFT_RANKED" == 32768 ]] || die "TF_FLASHNEXT_DRAFT_RANKED is 0 or 32768"
+    else
+      [[ "${TF_FLASHNEXT_DRAFT_RANKED:-0}" == 0 ]] || die "TF_FLASHNEXT_DRAFT_RANKED needs an image with the MTP shortlist"
+      if [[ "$QWEN4_PROFILE" == fp8-dflash2-c8 ]]; then
+        _image+=-fp8-dflash2
+        DRAFT_KIND=DFlash2
+      fi
+    fi
     ;;
   nvfp4-1m|dflash2-1m)
     _image+=-nvfp4
     if [[ "$QWEN4_PROFILE" == dflash2-1m ]]; then
       _image+=-dflash2
       DRAFT_KIND=DFlash2
-      _hub="${HF_HUB_CACHE:-${HF_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/huggingface}/hub}"
-      DFLASH2_DIR="${DFLASH2_DIR:-$_hub/models--RadixArk--Qwen4-35B-A3B-Dflash2/snapshots/cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7}"
-      unset _hub
     fi
     QUANT_LABEL="main routed experts requantized to NVFP4"
     export TF_FLASHNEXT_NVFP4_ATTENTION="${TF_FLASHNEXT_NVFP4_ATTENTION:-both}"
@@ -76,20 +88,24 @@ case "$QWEN4_PROFILE" in
     [[ "$TF_FLASHNEXT_DRAFT_RANKED" == 0 || "$TF_FLASHNEXT_DRAFT_RANKED" == 32768 ]] || die "TF_FLASHNEXT_DRAFT_RANKED is 0 (legacy) or 32768"
     [[ "$TF_FLASHNEXT_NVFP4_SMALL_OUT" =~ ^[01]$ ]] || die "TF_FLASHNEXT_NVFP4_SMALL_OUT is 0 or 1"
     ;;
-  *) die "unknown QWEN4_PROFILE=$QWEN4_PROFILE (expected fast-1m, nvfp4-1m or dflash2-1m)" ;;
+  *) die "unknown QWEN4_PROFILE=$QWEN4_PROFILE (expected fast-1m, nvfp4-1m, dflash2-1m, fp8-dflash2-c8 or fp8-mtp-c8)" ;;
 esac
+if [[ "$DRAFT_KIND" == DFlash2 ]]; then
+  _hub="${HF_HUB_CACHE:-${HF_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/huggingface}/hub}"
+  DFLASH2_DIR="${DFLASH2_DIR:-$_hub/models--RadixArk--Qwen4-35B-A3B-Dflash2/snapshots/cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7}"
+  unset _hub
+fi
+export TF_FLASHNEXT_DENSE_MXFP8="${TF_FLASHNEXT_DENSE_MXFP8:-1}"
 case "$TF_FLASHNEXT_DENSE_MXFP8" in
   0) QUANT_LABEL+=", checkpoint BF16 projections" ;;
   1) QUANT_LABEL+=", MXFP8 projections, BF16 lm_head" ;;
   all) QUANT_LABEL+=", MXFP8 projections and lm_head" ;;
   *) die "TF_FLASHNEXT_DENSE_MXFP8 is 0, 1 or all" ;;
 esac
-if [[ "$QWEN4_PROFILE" != fast-1m ]]; then
-  case "$TF_FLASHNEXT_NVFP4_ATTENTION" in
-    input) QUANT_LABEL+=" (main attention inputs NVFP4)" ;;
-    both) QUANT_LABEL+=" (main attention inputs and outputs NVFP4)" ;;
-  esac
-fi
+case "${TF_FLASHNEXT_NVFP4_ATTENTION:-0}" in
+  input) QUANT_LABEL+=" (main attention inputs NVFP4)" ;;
+  both) QUANT_LABEL+=" (main attention inputs and outputs NVFP4)" ;;
+esac
 
 # The engine: TensorFold's Zig engine (tensorfold-native), built from TF_REPO at TF_REF (the v1.2.7 release) with patches/ and patches/qwen4/
 # applied (git apply in the checkout's root), with Zig ZIG_VERSION. Only the Zig build goes into the image, plus the two
@@ -122,11 +138,20 @@ TF_TAG="v1.2.7-${TF_REF:0:7}"
 IMAGE="${IMAGE:-${_image}:${TF_TAG}}"
 _recipe_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 RECIPE_PATCHES=("$_recipe_root"/patches/*.patch "$_recipe_root"/patches/qwen4/*.patch)
-if [[ "$QWEN4_PROFILE" != fast-1m ]]; then
+if [[ "$QWEN4_PROFILE" == nvfp4-1m || "$QWEN4_PROFILE" == dflash2-1m ]]; then
   RECIPE_PATCHES+=("$_recipe_root"/patches/qwen4-nvfp4/*.patch)
+elif [[ "$QWEN4_PROFILE" == fp8-mtp-c8 ]]; then
+  # Compact only the MTP proposal vocabulary. Do not select either target requantization patch.
+  RECIPE_PATCHES+=("$_recipe_root"/patches/qwen4-nvfp4/0019-*.patch)
 fi
-if [[ "$QWEN4_PROFILE" == dflash2-1m ]]; then
+if [[ "$DRAFT_KIND" == DFlash2 || "$QWEN4_PROFILE" == fp8-mtp-c8 ]]; then
   RECIPE_PATCHES+=("$_recipe_root"/patches/qwen4-dflash2/*.patch)
+fi
+if [[ "$QWEN4_PROFILE" == fp8-*-c8 ]]; then
+  RECIPE_PATCHES+=("$_recipe_root"/patches/qwen4-c8/*.patch)
+elif [[ "$QWEN4_PROFILE" == dflash2-1m ]]; then
+  # Prompt logprobs come from the target's full vocabulary, independent of the DFlash2 proposals.
+  RECIPE_PATCHES+=("$_recipe_root"/patches/qwen4-c8/0022-flashnext-prompt-logprobs.patch)
 fi
 image_hash() {
   ( cd "$_recipe_root" || exit 1
