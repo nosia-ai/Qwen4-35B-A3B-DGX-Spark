@@ -8,10 +8,9 @@ For OpenCode, see [four-lane setup and the 1M fallback](#dflash2-lanes-and-conte
 
 ## Build and check without starting a server
 
-Run from the recipe root:
+Run from the recipe root. The scripts look for the local checkpoint in `~/models/hf/Qwen/Qwen4-35B-A3B-FP8`, then `~/models/hf/Qwen4-35B-A3B-FP8`. For another location, export `MODEL_DIR` with the absolute path of the download or Hub `snapshots/<revision>` directory.
 
 ```bash
-export MODEL_DIR="$HOME/models/hf/Qwen4-35B-A3B-FP8"
 BUILD_JOBS=3 scripts/prepare.sh --image-only
 ```
 
@@ -22,10 +21,7 @@ scripts/prepare.sh --verify-weights   # after downloading: verify the official b
 DRY_RUN=1 ./start.sh                 # check the launch arguments and print the memory estimate
 ```
 
-`MODEL_DIR` can point at an `hf download --local-dir` directory or a Hub `snapshots/<revision>` directory. If unset, the scripts look first in
-`~/models/hf/Qwen/Qwen4-35B-A3B-FP8`, then `~/models/hf/Qwen4-35B-A3B-FP8`.
-
-Ordinary preparation checks the config, index, tokenizer and chat template against the pinned release, plus all 33 shard headers, tensor names and file lengths. `--verify-weights` also compares every shard's SHA-256 with Qwen’s published Git LFS digest. Use it after a download or a disk copy; regular starts keep the quick check. To check just the download without Docker, run `python3 scripts/check_qwen4.py --verify-weights "$MODEL_DIR"`.
+Ordinary preparation checks the config, index, tokenizer and chat template against the pinned release, plus all 33 shard headers, tensor names and file lengths. `--verify-weights` also compares every shard's SHA-256 with Qwen’s published Git LFS digest. Use it after a download or a disk copy; regular starts keep the quick check. For a Docker-free check of the README’s download, run `python3 scripts/check_qwen4.py --verify-weights "$HOME/models/hf/Qwen/Qwen4-35B-A3B-FP8"`; substitute your checkpoint path if it differs.
 
 Preparation checks the same `/tmp/qwen4-model` view the server will open, in a disposable container with no GPU or network. It mounts the download read-only at `/weights`; for a Hub snapshot it mounts the enclosing model cache so `../../blobs` links resolve. The view links the three `tokenizer-compat/` files at its root. Links to files outside the mount are reported during preparation or before a restart can stop the existing server. No checkpoint files are copied or written.
 
@@ -339,13 +335,18 @@ A nonempty `cache_salt` selects a namespace inside the existing prompt cache; om
 To reproduce the BF16-activation comparison, use the same prompt tag on two fresh restarts. These commands assume the selected four-lane `.env`:
 
 ```bash
-logs=$(mktemp -d)
-TF_FLASHNEXT_PROMPT_FP4_TC=0 TF_FLASHNEXT_RAW_TAIL=0 ./start.sh restart
-python3 tools/raw_replay.py --prompt-tag nosia-raw-v1 --tail-off > "$logs/off"
-TF_FLASHNEXT_PROMPT_FP4_TC=0 TF_FLASHNEXT_RAW_TAIL=1 ./start.sh restart
-python3 tools/raw_replay.py --prompt-tag nosia-raw-v1 > "$logs/on"
-diff <(grep '^Generated IDs' "$logs/off") <(grep '^Generated IDs' "$logs/on")
-./start.sh restart  # return to the selected four-lane FP4 profile
+(
+  set -e
+  logs=$(mktemp -d)
+  trap './start.sh restart' EXIT  # restore the selected four-lane FP4 profile
+  TF_FLASHNEXT_PROMPT_FP4_TC=0 TF_FLASHNEXT_RAW_TAIL=0 ./start.sh restart
+  python3 tools/raw_replay.py --prompt-tag nosia-raw-v1 --tail-off > "$logs/off"
+  TF_FLASHNEXT_PROMPT_FP4_TC=0 TF_FLASHNEXT_RAW_TAIL=1 ./start.sh restart
+  python3 tools/raw_replay.py --prompt-tag nosia-raw-v1 > "$logs/on"
+  grep '^Generated IDs' "$logs/off" > "$logs/off.ids"
+  grep '^Generated IDs' "$logs/on" > "$logs/on.ids"
+  diff -u "$logs/off.ids" "$logs/on.ids"
+)
 ```
 
 The patched image was `34041fb8d1cc` (recipe `bd01807ab297`). On the measurement host, `~/sparkmodelbench/runs/qwen4-35b-a3b-nosia-prefill-bd01807ab297/` contains the prefill-only run above; `~/sparkmodelbench/runs/qwen4-35b-a3b-nosia-v3-full/` contains all seven tests on that image. Run `sha256sum --check SHA256SUMS` inside either directory to verify it. The companion chat, concurrency, coding and full-window results are in `~/.cache/qwen4-smb-c8.vfIRekfm/fix-raw.TJqXp0fi/final-measured-04ze46o0/`. These are local measurements, separate from the [two merged Nosia submissions](https://github.com/Enntity/sparkmodelbench/pull/7).
@@ -404,22 +405,26 @@ Use an idle Spark and a [SparkModelBench checkout at `a94a8e07`](https://github.
 Run from the recipe root; set `bench` to your benchmark checkout:
 
 ```bash
-bench="$HOME/sparkmodelbench"
-receipts=$(mktemp -d)
-QWEN4_PROFILE=dflash2-1m PARALLEL=4 CONTEXT=524288 KV_DTYPE=fp8 \
-  TF_FLASHNEXT_PROMPT_FP4_TC=2 ./start.sh restart
-python3 "$bench/run.py" --base-url http://127.0.0.1:8888 --model Qwen4-35B-A3B-FP8 \
-  --metadata "$bench/appliance-fp4.json" --out "$receipts/fp4" \
-  --effort low --comparison-id sparkmodelbench-v1 --trial bae06ce5008185077f51c805 \
-  --lanes decode prefill c4 quality needles fidelity concurrency
-(cd "$receipts/fp4" && sha256sum --check SHA256SUMS)
+(
+  set -e
+  bench="$HOME/sparkmodelbench"
+  receipts=$(mktemp -d)
+  QWEN4_PROFILE=dflash2-1m PARALLEL=4 CONTEXT=524288 KV_DTYPE=fp8 \
+    TF_FLASHNEXT_PROMPT_FP4_TC=2 ./start.sh restart
+  python3 "$bench/run.py" --base-url http://127.0.0.1:8888 --model Qwen4-35B-A3B-FP8 \
+    --metadata "$bench/appliance-fp4.json" --out "$receipts/fp4" \
+    --effort low --comparison-id sparkmodelbench-v1 --trial bae06ce5008185077f51c805 \
+    --lanes decode prefill c4 quality needles fidelity concurrency
+  cd "$receipts/fp4"
+  sha256sum --check SHA256SUMS
+)
 ```
 
 For a BF16 control, restart with the same geometry and `TF_FLASHNEXT_PROMPT_FP4_TC=0`. Record BF16 routed activations in its metadata and use a new `--out` directory. Keep the workload, trial and lane list identical; `concurrency` is optional upstream and must be named to get C8. The `prefill-32768.json` receipt records cache counts for each request; `concurrency.json` separates aggregate throughput, per-stream decode and first-token latency. The checked-in card is a byte-for-byte copy of the `fp4-tc-both` run’s `CARD.md`; that run’s `result.json` SHA-256 is `918ac328c2f3cce36c753e841ae4ed140a78122ca8e5b6123a0888e0d1ee66f1`.
 
 ### Two concurrent coding sessions
 
-For two OpenCode sessions with a full 1M window each, the fastest tested profile that passed all four coding tasks was **`dflash2-1m` with `TF_FLASHNEXT_PROMPT_MX128=1024`** (the profile default). Reproduce this control with `QWEN4_PROFILE=dflash2-1m PARALLEL=2 CONTEXT=1048576 ./start.sh restart`. The packaged image (`ea20e03d165d`) uses the same local official FP8 download, in-memory NVFP4 routed experts and attention projections, other large projections in MXFP8, a BF16 output head and FP8 KV.
+For two OpenCode sessions with a full 1M window each, the fastest tested profile that passed all four coding tasks was **`dflash2-1m` with `TF_FLASHNEXT_PROMPT_MX128=1024`** (the profile default). To reproduce the historical control, run `QWEN4_PROFILE=dflash2-1m PARALLEL=2 CONTEXT=1048576 ./start.sh restart` from recipe commit `055eeaa` (patch set `ea20e03d165d`). On the current recipe the same command selects the [two-window fallback with the replay fix](#cold-prefill-on-four-lanes). Both use the local official FP8 download, in-memory NVFP4 routed experts and attention projections, other large projections in MXFP8, a BF16 output head and FP8 KV.
 
 | One Spark, two active requests | DFlash2, final restart | Higher-fidelity MTP control |
 | --- | ---: | ---: |
@@ -443,7 +448,7 @@ Two concurrent OpenCode 2.4.4 sessions each read a file, edited it and ran `./ch
 
 **Both windows full on the same restart.** Each request used exactly **1,048,544 uncached input tokens + 32 generated**. Both were observed running. With seed `2915170694`, `gentle-island-1787` had a **374.14 s** time to first token and **0.0805 tok/s** after that; `cold-weaver-7834` had a **757.93 s** time to first token and **27.23 tok/s** after that. The first request's 385.15 s decode interval included the second request's 383.79 s prefill. Both finished in **759.43 s** (**64 generated tokens / 759.43 s = 0.0843 tok/s** including both cold prefills). Minimum host `MemAvailable` was **32.87 GiB**. The test ignores EOS to exercise the last 32 positions; both replies began with their own passphrase.
 
-The [published C2 comparisons](https://enntity.github.io/sparkmodelbench/?model=Qwen4-35B-A3B&sort=quality) are **193.52 aggregate tok/s** for lossy Nosia and **135.65** for calibrated Kindling at 1M context. The 11/12 quality leader reports **178.87** at 262,144 tokens. These are short-prompt rates at the indicated configured window, not decode rates with a million tokens already in each lane.
+On the [December 6 board snapshot](https://github.com/Enntity/sparkmodelbench/blob/3d80dc3554130ed6a2862eaf8b2f209e9a08796b/site/data/leaderboard.json), short C2 measured **193.52 aggregate tok/s** for lossy Nosia and **135.65** for calibrated Kindling with 1M-token windows. [Alssndr0/SGLang](https://github.com/Enntity/sparkmodelbench/blob/3d80dc3554130ed6a2862eaf8b2f209e9a08796b/leaderboard/runs/qwen4-35b-a3b-alssndr0-sglang/CARD.md#L53-L62) measured **178.87 aggregate tok/s** with a 262,144-token window and passed **11/12** quality tasks. Each rate is for two short prompts at the indicated context limit.
 
 **Scoring and precision.** The lossy image returned **55,671 finite prompt scores**: short/32K NLL **1.331827 / 0.624399**, about **0.0162 / 0.0171 nats** above the published anchors. An independent check exported the unpruned BF16 target head on the production CUDA kernels, then normalized all 248,320 logits in FP64 on the CPU. Across 932 positions, the largest difference from the HTTP prompt logprobs was **0.00000391 nats**. On this profile `/v1/decisions` uses the ordinary MXFP8 kernels rather than the optimized generation prefill path. For example, the same label after 71 tokens scored **−19.125011** in generation and **−15.312857** in decisions; each agreed with its own raw logits. Turning off the optimized prompt kernel made the endpoints agree, but yielded only **3/4 coding tasks**: the Go ledger passed its functional tests and failed `gofmt`. That configuration reached **199.32** on short C2.
 
