@@ -110,7 +110,7 @@ class Qwen4Recipe(unittest.TestCase):
         self.assertEqual(geometry, "8888 147456 8 bf16")
         self.assertIn("block-128 FP8 experts", precision)
         self.assertIn("0021-qwen4-dflash2.patch", patches)
-        self.assertFalse(any(p.startswith(("0018-", "0019-", "0020-")) for p in patches))
+        self.assertFalse(any(p.startswith(("0018-", "0019-", "0020-", "0023-")) for p in patches))
         custom = self.run_script("bash", "-euc", settings, CONTEXT="65536", PARALLEL="4", **profile)
         self.assertEqual(custom.returncode, 0, custom.stderr)
         self.assertEqual(custom.stdout.splitlines()[4], "8888 65536 4 bf16")
@@ -133,7 +133,7 @@ class Qwen4Recipe(unittest.TestCase):
         self.assertEqual(precision, "0 1")
         self.assertIn("checkpoint BF16 projections", label)
         self.assertIn("0022-flashnext-prompt-logprobs.patch", patches)
-        self.assertFalse(any(p.startswith(("0018-", "0020-")) for p in patches))
+        self.assertFalse(any(p.startswith(("0018-", "0020-", "0023-")) for p in patches))
         launch = self.run_script("bash", "start.sh", DRY_RUN="1", **env)
         self.assertEqual(launch.returncode, 0, launch.stderr)
         self.assertIn("--parallel 8", launch.stdout)
@@ -181,6 +181,43 @@ class Qwen4Recipe(unittest.TestCase):
         patches = result.stdout.splitlines()
         self.assertIn("0021-qwen4-dflash2.patch", patches)
         self.assertEqual(patches.count("0022-flashnext-prompt-logprobs.patch"), 1)
+
+    def test_dflash2_enables_raw_prompt_replay(self):
+        settings = ('source scripts/config.sh; printf "%s\\n" "${TF_FLASHNEXT_RAW_TAIL:-unset}" '
+                    '"${RECIPE_PATCHES[@]##*/}"')
+        result = self.run_script("bash", "-euc", settings, QWEN4_PROFILE="dflash2-1m")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        enabled, *patches = result.stdout.splitlines()
+        self.assertEqual(enabled, "1")
+        self.assertEqual(patches.count("0023-qwen4-raw-prompt-replay.patch"), 1)
+        result = self.run_script("bash", "-euc", settings, QWEN4_PROFILE="dflash2-1m", TF_FLASHNEXT_RAW_TAIL="0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], "0")
+        result = self.run_script("bash", "-euc", settings, QWEN4_PROFILE="dflash2-1m", TF_FLASHNEXT_RAW_TAIL="2")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("TF_FLASHNEXT_RAW_TAIL", result.stderr)
+
+    def test_fp4_activations_follow_the_selected_opencode_geometry(self):
+        (self.recipe / ".env").write_text("QWEN4_PROFILE=dflash2-1m\nPARALLEL=4\nCONTEXT=524288\n")
+        for name in ("config.json", "model.safetensors"):
+            (self.home / name).write_bytes(b"fixture")
+        for args, env, expected in (
+            ([], {}, "2"),
+            ([], {"TF_FLASHNEXT_PROMPT_FP4_TC": "0"}, "0"),
+            ([], {"TF_FLASHNEXT_PROMPT_FP4_TC": "1"}, "1"),
+            (["--prompt-precision=bf16"], {}, None),
+            (["--parallel=2"], {}, None),
+            (["--context", "262144"], {}, None),
+            (["--context", "1048576", "--parallel", "2"], {}, None),
+            ([], {"CONTEXT": "1048576", "PARALLEL": "2"}, None),
+            (["--kv-cache=bf16"], {}, None),
+            ([], {"QWEN4_PROFILE": "fast-1m"}, None),
+        ):
+            with self.subTest(args=args, env=env):
+                result = self.run_script("bash", "start.sh", *args, DRY_RUN="1", DFLASH2_DIR=str(self.home), **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                settings = [word for word in result.stdout.split() if word.startswith("TF_FLASHNEXT_PROMPT_FP4_TC=")]
+                self.assertEqual(settings, [] if expected is None else [f"TF_FLASHNEXT_PROMPT_FP4_TC={expected}"])
 
     def test_dflash2_missing_drafter_fails_before_replacing_a_server(self):
         (self.model / "config.json").write_text("{}")

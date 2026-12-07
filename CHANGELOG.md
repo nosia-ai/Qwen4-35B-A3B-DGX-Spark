@@ -4,6 +4,8 @@ Newest first. This recipe serves Qwen4 on one DGX Spark.
 
 ## Unreleased
 
+**2026-12-07: Faster cold prefill and first replay for OpenCode.** With four 524,288-token DFlash2 lanes and FP8 KV, FP4 routed activations reached **5,053 input tok/s** on a cold 32K prompt; short C8 aggregate fell from **244–247 to 233 generated tok/s**. The first exact replay reused 32,767 tokens and returned its first token in **64 ms**. Both the four-window configuration and the two-window 1M fallback passed simultaneous uncached retrievals. [Results and reproduction](docs/qwen4-fp8.md#cold-prefill-on-four-lanes).
+
 **2026-12-05: Qwen4 only, on port 8888.** Plain `./start.sh` serves the local official `Qwen/Qwen4-35B-A3B-FP8` download with two native 1,048,576-token windows. The image is `tensorfold-qwen4-a3b:v1.2.7-93a2e93`, built with the base patches and Qwen4 patches 0014–0017. See the [recipe and GB10 measurements](docs/qwen4-fp8.md).
 
 **Optional single-stream speed profile.** `QWEN4_PROFILE=nvfp4-1m` requantizes the main routed experts and attention projections at load (0018). On that same NVFP4 target, a 32k MTP proposal list (0019) and a small-row attention output kernel (0020) improved single-request decode by **2.3% on prose and 5.5% on quicksort** between control restarts of the packaged image. Both 256-token replies were unchanged. The precision change from `fast-1m` to NVFP4 costs 39 of 1,172 ARC-Challenge answers. [Measurements and reproduction commands](docs/qwen4-fp8.md#faster-decode-with-the-same-nvfp4-target).

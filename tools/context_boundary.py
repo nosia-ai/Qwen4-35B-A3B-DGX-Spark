@@ -48,6 +48,9 @@ def fill_windows(context, streams):
     reply_tokens = 32
     seed = secrets.randbits(32)   # a repeat should still prefill fresh prompts
     inputs = [full_window_input(context, seed + i, reply_tokens) for i in range(streams)]
+    markers = {secret for _, secret in inputs}
+    if len(markers) != streams:
+        raise client.ApiError("full-window prompts need distinct passphrases")
     print(f"Sending {streams} distinct {context - reply_tokens:,}-token prompts (seed {seed})", flush=True)
     started = time.monotonic()
     peak_running = 0
@@ -61,18 +64,24 @@ def fill_windows(context, streams):
     for i, (future, secret) in enumerate(requests.items(), 1):
         reply = future.result()
         usage = reply.get("usage", {})
-        text = (reply.get("choices") or [{}])[0].get("text") or ""
-        found = secret in text.lower()
+        text = ((reply.get("choices") or [{}])[0].get("text") or "").lower()
+        own_only = {marker for marker in markers if marker in text} == {secret}
         cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
         print(f"stream {i}: {usage.get('prompt_tokens')} prompt + {usage.get('completion_tokens')} reply; "
-              f"{cached} cached; needle {'found' if found else 'missing'}", flush=True)
-        if not found or usage.get("prompt_tokens") != context - reply_tokens or usage.get("completion_tokens") != reply_tokens:
+              f"{cached} cached; {'own passphrase only' if own_only else 'passphrase mismatch'}", flush=True)
+        if not own_only or cached != 0 or usage.get("prompt_tokens") != context - reply_tokens or usage.get("completion_tokens") != reply_tokens:
             valid = False
     if not valid:
-        print(f"FAIL full windows: token count or needle mismatch; peak running {peak_running}")
+        print(f"FAIL full windows: uncached token counts or passphrases did not match; peak running {peak_running}")
         return client.FAIL
-    if peak_running != streams:
-        print(f"UNCHECKED concurrency: observed {peak_running} running; requested {streams}")
+    after = client.get_json("/v1/load")
+    started_before, started_after = load.get("requests_started"), after.get("requests_started")
+    if not load.get("instance") or load["instance"] != after.get("instance") or None in (started_before, started_after):
+        print("UNCHECKED concurrency: missing request counters or server instance changed")
+        return client.UNCHECKED
+    admitted = started_after - started_before
+    if peak_running != streams or admitted != streams:
+        print(f"UNCHECKED concurrency: {peak_running} running, {admitted} admitted; requested {streams}")
         return client.UNCHECKED
     print(f"PASS full windows: {streams} × {context:,} tokens, {peak_running} running, "
           f"{time.monotonic() - started:.1f} s wall", flush=True)

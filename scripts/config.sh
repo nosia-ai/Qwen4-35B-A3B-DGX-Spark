@@ -73,6 +73,9 @@ case "$QWEN4_PROFILE" in
     if [[ "$QWEN4_PROFILE" == dflash2-1m ]]; then
       _image+=-dflash2
       DRAFT_KIND=DFlash2
+      # Keep the raw prompt up to the final lookahead token on the first pass.
+      export TF_FLASHNEXT_RAW_TAIL="${TF_FLASHNEXT_RAW_TAIL:-1}"
+      [[ "$TF_FLASHNEXT_RAW_TAIL" =~ ^[01]$ ]] || die "TF_FLASHNEXT_RAW_TAIL is 0 or 1"
     fi
     QUANT_LABEL="main routed experts requantized to NVFP4"
     export TF_FLASHNEXT_NVFP4_ATTENTION="${TF_FLASHNEXT_NVFP4_ATTENTION:-both}"
@@ -145,13 +148,14 @@ elif [[ "$QWEN4_PROFILE" == fp8-mtp-c8 ]]; then
   RECIPE_PATCHES+=("$_recipe_root"/patches/qwen4-nvfp4/0019-*.patch)
 fi
 if [[ "$DRAFT_KIND" == DFlash2 || "$QWEN4_PROFILE" == fp8-mtp-c8 ]]; then
-  RECIPE_PATCHES+=("$_recipe_root"/patches/qwen4-dflash2/*.patch)
+  RECIPE_PATCHES+=("$_recipe_root"/patches/qwen4-dflash2/0021-qwen4-dflash2.patch)
 fi
 if [[ "$QWEN4_PROFILE" == fp8-*-c8 ]]; then
   RECIPE_PATCHES+=("$_recipe_root"/patches/qwen4-c8/*.patch)
 elif [[ "$QWEN4_PROFILE" == dflash2-1m ]]; then
   # Prompt logprobs come from the target's full vocabulary, independent of the DFlash2 proposals.
   RECIPE_PATCHES+=("$_recipe_root"/patches/qwen4-c8/0022-flashnext-prompt-logprobs.patch)
+  RECIPE_PATCHES+=("$_recipe_root"/patches/qwen4-dflash2/0023-qwen4-raw-prompt-replay.patch)
 fi
 image_hash() {
   ( cd "$_recipe_root" || exit 1

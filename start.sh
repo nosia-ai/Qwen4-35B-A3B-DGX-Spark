@@ -87,6 +87,15 @@ effective_parallel=$(arg_value --parallel)
 valid_parallel "$effective_parallel" || die "--parallel must be 1 to 16 or auto"
 KV_DTYPE=$(arg_value --kv-cache)
 [[ "$KV_DTYPE" =~ ^(bf16|fp8)$ ]] || die "--kv-cache must be bf16 or fp8"
+# Default to FP4 only on the measured four-lane setup and when no prompt precision was requested.
+if [[ "$QWEN4_PROFILE" == dflash2-1m && "$effective_parallel" == 4 && "$effective_context" == 524288 &&
+      "$KV_DTYPE" == fp8 && -z "$(arg_value --prompt-precision)" ]]; then
+  export TF_FLASHNEXT_PROMPT_FP4_TC="${TF_FLASHNEXT_PROMPT_FP4_TC:-2}"
+fi
+case "$QWEN4_PROFILE:${TF_FLASHNEXT_PROMPT_FP4_TC:-0}" in
+  dflash2-1m:1|nvfp4-1m:1) QUANT_LABEL+=", FP4 activations on routed gate/up" ;;
+  dflash2-1m:2|nvfp4-1m:2) QUANT_LABEL+=", FP4 activations on routed gate/up and down" ;;
+esac
 PORT=$(arg_value --port "$PORT")
 [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( PORT <= 65535 )) || die "port must be 1 to 65535, not $PORT"
 API_HOST="$HOST"; [[ "$HOST" == 0.0.0.0 || "$HOST" == "::" ]] && API_HOST=127.0.0.1
