@@ -4,9 +4,9 @@
 The hardening layer from #77 is only safe while four things hold: nothing in the default build runs it, the image
 `start.sh` uses is never rewritten, it installs no package version by itself (that is the operator's call, and a pin
 in the script would be a dependency change nobody reviewed), and a hardened image that cannot boot is thrown away
-rather than tagged. This checks all four offline, and that the README tells the truth about the CVE counts.
+rather than tagged. This checks all four offline, and that the serving guide tells the truth about the CVE counts.
 
-Reads scripts/harden.sh, scripts/prepare.sh, start.sh and README.md, and runs `bash -n` over the script. No Docker, no GPU.
+Reads scripts/harden.sh, scripts/prepare.sh, start.sh and docs/serving.md, and runs `bash -n` over the script. No Docker, no GPU.
 
 Usage: tools/test_harden_recipe.py
 """
@@ -24,7 +24,7 @@ if not (ROOT / "scripts" / "harden.sh").exists():
 HARDEN = (ROOT / "scripts" / "harden.sh").read_text(encoding="utf-8")
 PREPARE = (ROOT / "scripts" / "prepare.sh").read_text(encoding="utf-8")
 START = (ROOT / "start.sh").read_text(encoding="utf-8")
-README = (ROOT / "README.md").read_text(encoding="utf-8")
+GUIDE = (ROOT / "docs" / "serving.md").read_text(encoding="utf-8")
 
 failures: list[str] = []
 
@@ -108,15 +108,15 @@ check(
     + ([] if "import yaml" in gate else ["the gate does not check yaml after autoremove"]),
 )
 
-# ---- the README does not promise a CVE count -------------------------------------------------------
+# ---- the serving guide does not promise a CVE count ------------------------------------------------
 
 check(
-    "README says what hardening is, and does not promise CVE counts",
-    ([] if "scripts/harden.sh" in README else ["the README never mentions scripts/harden.sh"])
-    + ([] if "APT_UPGRADE" in README and "PIP_UPGRADE" in README else ["the README does not document the two opt-in knobs"])
-    + ([] if re.search(r"[Nn]o scanner|no scanner", README) else ["the README should say no scanner was run here"])
-    + ([] if "does not get smaller" in README else ["the README does not say the image does not shrink"])
-    + ([] if re.search(r"-hardened-", README) else ["the README does not say the result is a separate tag"]),
+    "serving guide says what hardening is, and does not promise CVE counts",
+    ([] if "scripts/harden.sh" in GUIDE else ["the guide never mentions scripts/harden.sh"])
+    + ([] if "APT_UPGRADE" in GUIDE and "PIP_UPGRADE" in GUIDE else ["the guide does not document the two opt-in knobs"])
+    + ([] if re.search(r"[Nn]o scanner|no scanner", GUIDE) else ["the guide should say no scanner was run here"])
+    + ([] if "does not get smaller" in GUIDE else ["the guide does not say the image does not shrink"])
+    + ([] if re.search(r"-hardened-", GUIDE) else ["the guide does not say the result is a separate tag"]),
 )
 
 if failures:

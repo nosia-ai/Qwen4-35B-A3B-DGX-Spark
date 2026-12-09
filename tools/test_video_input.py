@@ -4,10 +4,10 @@
 The CUDA engine takes a video only when it can dlopen `libtfvideo.so`, which the recipe builds over the FFmpeg release
 TensorFold's tools/zig/build_ffmpeg.sh pins. So this checks, offline: that the FFmpeg pin is a pin and is part of the image
 hash, that the build verifies the tarball before untarring it and keeps the library off the paths the server probes (VIDEO=0
-must not link FFmpeg at all), that start.sh only reaches for it with VIDEO=1, and that the README says what the wiring does.
+must not link FFmpeg at all), that start.sh only reaches for it with VIDEO=1, and that the serving guide says what the wiring does.
 
 Runs start.sh's own VIDEO lines in a bash subshell with a stubbed `die`; reads scripts/config.sh, scripts/prepare.sh,
-start.sh, README.md and patches/. No Docker, no GPU, no network.
+start.sh, docs/serving.md and patches/. No Docker, no GPU, no network.
 
 Usage: tools/test_video_input.py
 """
@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CONFIG = (ROOT / "scripts" / "config.sh").read_text(encoding="utf-8")
 PREPARE = (ROOT / "scripts" / "prepare.sh").read_text(encoding="utf-8")
 START = (ROOT / "start.sh").read_text(encoding="utf-8")
-README = (ROOT / "README.md").read_text(encoding="utf-8")
+GUIDE = (ROOT / "docs" / "serving.md").read_text(encoding="utf-8")
 
 failures: list[str] = []
 
@@ -139,16 +139,16 @@ if validator and video_lines and tokens:
     rc, serve, _ = serve_args("1", "1", "40")
     check("a video token budget outside the engine's range is refused", [] if rc == 3 else [f"rc={rc} args={serve!r}, expected a refusal"])
 
-# ---- README says what it does, and what is still unmeasured ------------------------------------
+# ---- the guide says what it does, and what is still unmeasured ---------------------------------
 
 check(
-    "README documents the video opt-in",
-    ([] if "VIDEO=1 ./start.sh restart" in README else ["no `VIDEO=1 ./start.sh restart` instruction"])
-    + ([] if "--vision-video-tokens" in README else ["the README never names --vision-video-tokens"])
-    + ([] if "libtfvideo" in README else ["the README never names libtfvideo"])
-    + ([] if "/opt/tensorfold/libexec/tfvideo" in README else ["the README does not say the library sits off the probed paths"])
-    + ([] if re.search(r"^\| `VIDEO` \| `0` \|", README, re.M) else ["the Configuration table has no VIDEO row"])
-    + ([] if "compiles" in README and "Not measured on a Spark yet" in README else ["the README does not say the video path is unmeasured on a Spark"]),
+    "serving guide documents the video opt-in",
+    ([] if "VIDEO=1 ./start.sh restart" in GUIDE else ["no `VIDEO=1 ./start.sh restart` instruction"])
+    + ([] if "--vision-video-tokens" in GUIDE else ["the guide never names --vision-video-tokens"])
+    + ([] if "libtfvideo" in GUIDE else ["the guide never names libtfvideo"])
+    + ([] if "/opt/tensorfold/libexec/tfvideo" in GUIDE else ["the guide does not say the library sits off the probed paths"])
+    + ([] if re.search(r"^\| `VIDEO` \| `0` \|", GUIDE, re.M) else ["the Configuration table has no VIDEO row"])
+    + ([] if "compiles" in GUIDE and "Not measured on a Spark yet" in GUIDE else ["the guide does not say the video path is unmeasured on a Spark"]),
 )
 
 if failures:

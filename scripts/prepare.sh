@@ -11,7 +11,7 @@
 # --verify-weights also streams every shard through SHA-256 inside the read-only mount.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
-source ./scripts/config.sh
+source ./scripts/config.sh --source-image
 
 REBUILD=0
 IMAGE_ONLY=0

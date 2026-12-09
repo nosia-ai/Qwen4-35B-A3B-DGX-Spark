@@ -8,7 +8,7 @@ The recipe scripts and documentation are [MIT-licensed](LICENSE). The image buil
 - **[Qwen/Qwen4-35B-A3B-FP8](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8)** by the Qwen team (Alibaba):
   the official block-FP8 weights, MTP head, vision tower and compatible tokenizer served by this recipe
   ([Apache-2.0](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8/blob/4d35041fcd017a5608bd83bb65388757919d029c/LICENSE)).
-- **[RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/tree/cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7)**: the optional external drafter. Its configuration and weights are supplied separately.
+- **[RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/tree/cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7)**: the external drafter used by Nosia v4. Its configuration and weights are supplied separately.
 
 ## Inference engine
 
@@ -30,6 +30,7 @@ The recipe scripts and documentation are [MIT-licensed](LICENSE). The image buil
 - [Patch 0021](patches/qwen4-dflash2/0021-qwen4-dflash2.patch) backports the DFlash2 adapter by **[drowzeys](https://github.com/drowzeys/keys-TF-Qwen4-35B-NVFP4-DFlash2-DGX-Spark/tree/ee5c8696a4615ddda52bf6eb9182343284aed9f6)** (Apache-2.0), over the TensorFold contributors' Qwen CUDA drafter. The backport adapts the five target taps, per-lane buffers, prompt restore and decision scoring to the official-checkpoint port.
 - [Patch 0022](patches/qwen4-c8/0022-flashnext-prompt-logprobs.patch) connects the Qwen4 prompt pass to TensorFold's full-vocabulary CUDA logprob reduction and OpenAI response format. The [SparkModelBench](https://github.com/Enntity/sparkmodelbench) comparisons use Enntity's suite and the pinned RigMark and RigMark Quality workloads by Alex Ellis and OpenFaaS Ltd.
 - [Patch 0023](patches/qwen4-dflash2/0023-qwen4-raw-prompt-replay.patch) uses TensorFold's existing prompt-tail snapshot rule for raw Qwen4 completions and scopes in-memory snapshots by the request's `cache_salt`.
+- The [Nosia v4 image](docs/qwen4-fp8.md#nosia-v4-image-and-verification) uses the [SGLang Marlin CUDA kernel](https://github.com/sgl-project/sglang/tree/e12f061f3a76f4b2818939fe22f4b10d960b01ed) for its DFlash2 proposal head. The shortlist follows [picom-codenv’s DFlash implementation](https://github.com/picom-codenv/qwen4-35b-dgx-spark-sglang/blob/dc9db1e97b090a755868971b3a73b1986a5faaed/patches/dflash_shortlist.py): only the 65,536 token IDs come from the [piconv checkpoint](https://huggingface.co/piconv/Qwen4-35B-A3B-NVFP4-DGX-Spark/tree/2b7de619e63f2c9d82a1977c6c4f9d762a56898a). The head weights come from Qwen’s local BF16 output head.
 - **The base patches 0001–0004 and 0006–0013 on TensorFold v1.2.7 are written by MiaAI-Lab** (Mia's AI Lab,
   [MiaAI-Lab](https://github.com/MiaAI-Lab)), under this
   repository's MIT License. They modify TensorFold's own Flash Next CUDA engine, which is by Ash Hart and the TensorFold

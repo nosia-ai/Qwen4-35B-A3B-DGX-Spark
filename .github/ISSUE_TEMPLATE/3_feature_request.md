@@ -6,14 +6,9 @@ labels: "enhancement"
 assignees: ""
 ---
 
-<!-- Thank you for using this model kit!
-
-     If you are looking for support, please check the README and scripts/config.sh first,
-     or reach out on X:
-      * https://x.com/MiaAI_lab
-
-     If you want the kit to do something it currently doesn't, then fill out the
-     template below.
+<!-- What would you like to run on your Spark with Nosia's Qwen4 recipe?
+     Check https://github.com/nosia-ai/nosia-qwen4-spark/issues for related
+     requests, then describe your use case below.
 -->
 
 ## Use case

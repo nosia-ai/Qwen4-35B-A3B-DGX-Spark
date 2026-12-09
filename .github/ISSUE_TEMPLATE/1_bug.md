@@ -6,29 +6,24 @@ labels: "bug"
 assignees: ""
 ---
 
-<!-- Thank you for using this model kit!
-
-     If you are looking for support, please check the README and scripts/config.sh first,
-     or reach out on X:
-      * https://x.com/MiaAI_lab
-
-     If you have found a bug, then fill out the template below.
+<!-- Thanks for trying Nosia's Qwen4 recipe. For setup help, start here:
+     https://github.com/nosia-ai/nosia-qwen4-spark#quick-start
+     If your Spark behaves differently from the guide, tell us how below.
 -->
 
 ---
 
 ## Environment
 
-<!-- Fill in what applies to your setup. The README's "Performance" and
-     "Configuration" sections list the settings that affect behavior and the defaults
-     shipped in scripts/config.sh. -->
+<!-- Fill in what applies to your setup. docs/serving.md lists the profile settings
+     and defaults; docs/qwen4-fp8.md records the measurements for each profile. -->
 
 - Hardware: <!-- e.g. 1x DGX Spark (GB10, 128 GB unified memory) -->
 - Memory available before launch: <!-- `free -g`; other GPU workloads running? -->
-- Image: <!-- `docker images | grep tensorfold-qwen4-a3b` -->
+- Image ID: <!-- `docker inspect --format '{{.Image}}' qwen4-35b-a3b-tf` -->
 - TensorFold version: <!-- `docker exec qwen4-35b-a3b-tf tensorfold-native --version` -->
 - `start.sh` invocation: <!-- e.g. `./start.sh`, or `PARALLEL=2 ./start.sh --context 131072` -->
-- Changed settings: <!-- PARALLEL, CONTEXT, KV_DTYPE, TF_FLASHNEXT_DENSE_MXFP8, TF_FLASHNEXT_CHUNK_SOLO, DRAFTS -->
+- Profile and changed settings: <!-- QWEN4_PROFILE, PARALLEL, CONTEXT, KV_DTYPE, TF_FLASHNEXT_DENSE_MXFP8, TF_FLASHNEXT_CHUNK_SOLO, DRAFTS -->
 - Startup lines: <!-- `docker logs qwen4-35b-a3b-tf 2>&1 | grep -E "streams at once|serving"` -->
 
 ---
@@ -90,8 +85,8 @@ curl -s http://localhost:8888/v1/chat/completions \
 
       Common culprits worth checking before filing:
         * "startup memory budget cannot fit" -> another GPU workload is using memory, or
-          PARALLEL x CONTEXT x KV_DTYPE does not fit (README "Performance and memory").
-        * start.sh warns "only N GiB memory available" (the default needs ~92) -> stop other GPU
+          PARALLEL x CONTEXT x KV_DTYPE does not fit (docs/serving.md, "Configuration and operation").
+        * start.sh warns "only N GiB memory available" (v4 budgets ~94 GiB) -> stop other GPU
           containers first, or lower PARALLEL / CONTEXT.
         * `start.sh` refuses port 8888 -> something else listens there; set PORT.
         * prepare.sh fails applying a patch -> check TF_REF; the patches target v1.2.7.

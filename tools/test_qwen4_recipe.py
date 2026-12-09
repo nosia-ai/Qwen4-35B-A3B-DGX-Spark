@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+V4_IMAGE_ID = "sha256:d8505b97e5e6c0829c14a6ac9746c80ce36ea76c7ca65c2a29553bbd8b6d529d"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_qwen4
@@ -40,6 +41,59 @@ class Qwen4Recipe(unittest.TestCase):
         return subprocess.run(args, cwd=self.recipe, env={**self.env, **env}, text=True,
                               capture_output=True, timeout=30)
 
+    def install_drafter_fixture(self):
+        snapshot = (self.home / ".cache/huggingface/hub/models--RadixArk--Qwen4-35B-A3B-Dflash2"
+                    / "snapshots/cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7")
+        snapshot.mkdir(parents=True)
+        for name in ("config.json", "model.safetensors"):
+            (snapshot / name).write_bytes(b"fixture")
+
+    def test_clean_checkout_launches_v4_and_respects_explicit_fallbacks(self):
+        self.install_drafter_fixture()
+        v4 = V4_IMAGE_ID
+        base = "tensorfold-qwen4-a3b-nvfp4-dflash2:v1.2.7-93a2e93"
+        for args, env, image, lanes, context in (
+            ([], {}, v4, 4, 524288),
+            ([], {"NOSIA_V4_IMAGE": ""}, base, 4, 524288),
+            ([], {"IMAGE": "custom:tag"}, "custom:tag", 4, 524288),
+            (["--parallel=2", "--context=1048576"], {}, base, 2, 1048576),
+            ([], {"QWEN4_PROFILE": "dflash2-1m"}, base, 2, 1048576),
+        ):
+            with self.subTest(args=args, env=env):
+                result = self.run_script("bash", "start.sh", "restart", *args, DRY_RUN="1", **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("[dry-run]\n", result.stdout)
+                command = result.stdout.split("[dry-run]\n", 1)[1].split()
+                self.assertIn(image, command)
+                self.assertIn(f"{lanes} at once · {context}-token window · fp8 KV", result.stdout)
+                self.assertIn("--drafter /drafter", result.stdout)
+                self.assertIn("--port 8888", result.stdout)
+                self.assertEqual("TF_FLASHNEXT_DFLASH_MARLIN=1" in command, image == v4)
+                self.assertEqual("--prompt-cache-gib 17.4" in result.stdout, image == v4)
+                self.assertEqual("/nosia-v4/" in result.stdout, image == v4)
+                self.assertEqual("TF_FLASHNEXT_PROMPT_FP4_TC=2" in command, lanes == 4)
+                if image == v4:
+                    self.assertIn("TF_FLASHNEXT_SHARED_SIDE=1", command)
+                    self.assertNotIn("TF_FLASHNEXT_PREFILL_NVFP4_LT=1", command)
+                    self.assertNotIn("scripts/prepare.sh would run now", result.stdout)
+
+    def test_missing_default_v4_image_reports_how_to_load_it_before_restart(self):
+        self.install_drafter_fixture()
+        (self.model / "config.json").write_text("{}")
+        result = self.run_script("bash", "start.sh", "restart")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("docker pull ghcr.io/nosia-ai/qwen4-tensorfold:v4", result.stderr)
+        self.assertIn("docker image load", result.stderr)
+        calls = (self.home / "docker.calls").read_text().splitlines()
+        self.assertFalse(any(c.startswith(("build ", "pull ", "stop ", "rm ", "run -d ")) for c in calls))
+
+    def test_dry_run_can_preview_dflash2_before_downloading_the_drafter(self):
+        result = self.run_script("bash", "start.sh", DRY_RUN="1", QWEN4_PROFILE="dflash2-1m")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("DFLASH2_DIR", result.stderr)
+        self.assertIn("--drafter /drafter", result.stdout)
+        self.assertFalse((self.home / ".cache/huggingface/hub").exists())
+
     def test_flat_download_and_server_defaults(self):
         r = self.run_script("bash", "-ec", 'source scripts/config.sh; '
                             'printf "%s\\n" "$MODEL_ID" "$MODEL_DIR" "$CONTAINER_NAME" "$PORT" "$GEOMETRY" "$TF_FLASHNEXT_DENSE_MXFP8"')
@@ -51,11 +105,12 @@ class Qwen4Recipe(unittest.TestCase):
         settings = ('source scripts/config.sh; printf "%s\\n" "$CONTEXT $PARALLEL $KV_DTYPE $PORT" '
                     '"$TF_FLASHNEXT_DENSE_MXFP8 $TF_FLASHNEXT_QSA_TC $TF_FLASHNEXT_GDN_WY" '
                     '"$TF_FLASHNEXT_CHUNK ${TF_FLASHNEXT_CHUNK_SOLO:-}"')
-        defaults = ["1048576 2 fp8 8888", "1 1 1", "3072 8192"]
-        for overrides, expected in (({}, defaults), ({"CHECKPOINT": "fp8", "QWEN4_PROFILE": "fast-1m"}, defaults),
+        defaults = ["524288 4 fp8 8888", "1 1 1", "3072 8192"]
+        for overrides, expected in (({}, defaults), ({"CHECKPOINT": "fp8", "QWEN4_PROFILE": "fast-1m"},
+                                                    ["1048576 2 fp8 8888", "1 1 1", "3072 8192"]),
                                     ({"PARALLEL": "1", "CONTEXT": "65536", "TF_FLASHNEXT_DENSE_MXFP8": "0",
                                       "TF_FLASHNEXT_CHUNK": "12288", "PORT": "9000"}, ["65536 1 fp8 9000", "0 1 1", "12288 12288"]),
-                                    ({"TF_FLASHNEXT_CHUNK_SOLO": "4096"}, ["1048576 2 fp8 8888", "1 1 1", "3072 4096"])):
+                                    ({"TF_FLASHNEXT_CHUNK_SOLO": "4096"}, ["524288 4 fp8 8888", "1 1 1", "3072 4096"])):
             with self.subTest(overrides=overrides):
                 r = self.run_script("bash", "-ec", settings, **overrides)
                 self.assertEqual(r.returncode, 0, r.stderr)
@@ -74,7 +129,7 @@ class Qwen4Recipe(unittest.TestCase):
     def test_nvfp4_profile_has_its_own_image_and_uses_the_same_checkpoint_and_windows(self):
         settings = ('source scripts/config.sh; printf "%s\\n" "$IMAGE" "$(image_hash)" '
                     '"$MODEL_ID@$MODEL_REVISION" "$MODEL_DIR" "$PORT $CONTEXT $PARALLEL $KV_DTYPE $THINKING $DRAFTS" "$QUANT_LABEL"')
-        reference = self.run_script("bash", "-ec", settings)
+        reference = self.run_script("bash", "-ec", settings, QWEN4_PROFILE="fast-1m")
         fast = self.run_script("bash", "-ec", settings, QWEN4_PROFILE="nvfp4-1m")
         for result in (reference, fast):
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -245,7 +300,7 @@ class Qwen4Recipe(unittest.TestCase):
         settings = 'source scripts/config.sh; echo "${TF_FLASHNEXT_DRAFT_RANKED:-0} ${TF_FLASHNEXT_NVFP4_SMALL_OUT:-0}"'
         fast = {"QWEN4_PROFILE": "nvfp4-1m"}
         c8 = {"QWEN4_PROFILE": "fp8-mtp-c8"}
-        for env, expected in (({}, "0 0"), (fast, "32768 1"),
+        for env, expected in (({}, "32768 1"), ({"QWEN4_PROFILE": "fast-1m"}, "0 0"), (fast, "32768 1"),
                               ({**fast, "TF_FLASHNEXT_DRAFT_RANKED": "0"}, "0 1"),
                               ({**fast, "TF_FLASHNEXT_NVFP4_SMALL_OUT": "0"}, "32768 0"),
                               ({**fast, "TF_FLASHNEXT_NVFP4_ATTENTION": "input"}, "0 0"),
@@ -266,6 +321,65 @@ class Qwen4Recipe(unittest.TestCase):
                 self.assertIn(key, result.stderr)
                 self.assertFalse((self.home / "docker.calls").exists())
 
+    def test_v4_publisher_preserves_the_image_id_and_uses_the_existing_docker_login(self):
+        self.run_script("git", "init", "-q").check_returncode()
+        self.run_script("git", "remote", "add", "origin", "git@github.com:Example-Org/recipe.git").check_returncode()
+        (self.home / "docker").write_text("""#!/bin/sh
+echo "$*" >> "$HOME/docker.calls"
+case "$1" in
+  image) [ "$2" = inspect ] ;;
+  tag) [ "$2" = "$TEST_ID" ] ;;
+  push) [ "$DOCKER_CONFIG" = "$HOME/previous-login" ] ;;
+  *) exit 2 ;;
+esac
+""")
+        for args, env, target in (
+            ((), {}, "ghcr.io/example-org/qwen4-tensorfold:v4"),
+            (("--v4",), {"GHCR_IMAGE": "ghcr.io/custom/engine", "IMAGE": "base:v3",
+                         "NOSIA_V4_IMAGE": ""}, "ghcr.io/custom/engine:v4"),
+        ):
+            with self.subTest(target=target):
+                calls = self.home / "docker.calls"
+                calls.write_text("")
+                result = self.run_script("bash", "scripts/publish-image.sh", *args, **env,
+                                         TEST_ID=V4_IMAGE_ID, DOCKER_CONFIG=str(self.home / "previous-login"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                actions = [c for c in calls.read_text().splitlines() if not c.startswith("image inspect ")]
+                self.assertEqual(actions, [f"tag {V4_IMAGE_ID} {target}", f"push {target}"])
+
+    def test_v4_publisher_does_not_substitute_a_base_image_if_the_pin_is_missing(self):
+        result = self.run_script("bash", "scripts/publish-image.sh", "--v4", GHCR_IMAGE="ghcr.io/test/engine")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(V4_IMAGE_ID, result.stderr)
+        calls = (self.home / "docker.calls").read_text().splitlines()
+        self.assertFalse(any(c.startswith(("build ", "push ")) for c in calls))
+
+    def test_publisher_infers_a_destination_only_from_a_github_origin(self):
+        self.run_script("git", "init", "-q").check_returncode()
+        self.run_script("git", "remote", "add", "origin", "https://example.test/mirror/github.com/org/repo").check_returncode()
+        result = self.run_script("bash", "scripts/publish-image.sh", "--v4")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("origin", result.stderr)
+        self.assertFalse((self.home / "docker.calls").exists())
+
+    def test_v4_push_failure_cleans_up_token_login_and_reports_failure(self):
+        (self.home / "docker").write_text("""#!/bin/sh
+case "$1" in
+  image|tag) exit 0 ;;
+  login) read -r password && [ "$password" = "$GHCR_TOKEN" ] || exit 1
+         echo "$DOCKER_CONFIG" > "$HOME/login-dir" ;;
+  push) [ "$DOCKER_CONFIG" = "$(cat "$HOME/login-dir")" ] || exit 1
+        exit 23 ;;
+  *) exit 1 ;;
+esac
+""")
+        result = self.run_script("bash", "scripts/publish-image.sh", "--v4", GHCR_IMAGE="ghcr.io/test/engine",
+                                 GHCR_TOKEN="fixture-token", GHCR_USER="test")
+        self.assertEqual(result.returncode, 23, result.stderr)
+        self.assertFalse(Path((self.home / "login-dir").read_text().strip()).exists())
+        self.assertNotIn("Done", result.stdout)
+        self.assertNotIn("fixture-token", result.stdout + result.stderr)
+
     def test_publishing_nvfp4_keeps_latest_for_reference_precision(self):
         (self.home / "docker").write_text("""#!/bin/sh
 case "$*" in
@@ -274,17 +388,19 @@ case "$*" in
   "push "*) echo "$2" >> "$HOME/tags" ;;
 esac
 """)
-        for profile, alias in (("fast-1m", "latest"), ("nvfp4-1m", "nvfp4-1m"), ("dflash2-1m", "dflash2-1m")):
+        for profile, args, alias in (("", (), "latest"), ("fast-1m", ("--source-image",), "latest"),
+                                     ("nvfp4-1m", (), "nvfp4-1m"), ("dflash2-1m", (), "dflash2-1m")):
             with self.subTest(profile=profile):
-                settings = self.run_script("bash", "-ec", "source scripts/config.sh; image_hash", QWEN4_PROFILE=profile)
+                settings = self.run_script("bash", "-ec", "source scripts/config.sh --source-image; image_hash", QWEN4_PROFILE=profile)
                 self.assertEqual(settings.returncode, 0, settings.stderr)
                 tags = self.home / "tags"
                 tags.write_text("")
-                result = self.run_script("bash", "scripts/publish-image.sh", QWEN4_PROFILE=profile,
+                result = self.run_script("bash", "scripts/publish-image.sh", *args, QWEN4_PROFILE=profile,
                                          REPO_URL="https://example.test/recipe", GHCR_IMAGE="ghcr.io/test/qwen4",
                                          GHCR_TOKEN="test", GHCR_USER="test", TEST_HASH=settings.stdout.strip())
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(tags.read_text().splitlines()[-1], f"ghcr.io/test/qwen4:{alias}")
+                self.assertEqual(tags.read_text().splitlines(),
+                                 [f"ghcr.io/test/qwen4:v1.2.7-93a2e93-{settings.stdout.strip()}", f"ghcr.io/test/qwen4:{alias}"])
 
     def test_custom_image_must_match_requested_precision_before_stopping(self):
         (self.model / "config.json").write_text("{}")
@@ -315,7 +431,7 @@ esac
     def test_bad_container_view_blocks_prepare_and_restart(self):
         # A local path may resolve on the host while the shard it links to is outside /weights.
         (self.model / "config.json").write_text("{}")
-        image_hash = self.run_script("bash", "-ec", "source scripts/config.sh; image_hash").stdout.strip()
+        image_hash = self.run_script("bash", "-ec", "source scripts/config.sh; image_hash", QWEN4_PROFILE="fast-1m").stdout.strip()
         (self.home / "docker").write_text("""#!/bin/sh
 echo "$*" >> "$HOME/docker.calls"
 case "$1" in
@@ -329,7 +445,7 @@ esac
 """)
         for args in (("scripts/prepare.sh",), ("start.sh", "restart")):
             with self.subTest(args=args):
-                r = self.run_script("bash", *args, PREPARE="0", MEM_FLOOR_GIB="0", TEST_HASH=image_hash)
+                r = self.run_script("bash", *args, QWEN4_PROFILE="fast-1m", PREPARE="0", MEM_FLOOR_GIB="0", TEST_HASH=image_hash)
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("shard unreachable inside /weights", r.stderr)
                 self.assertFalse((self.home / ".local/state/qwen4-35b-a3b-tf/prepared").exists())
@@ -342,7 +458,8 @@ esac
         (cache / "blobs").mkdir(parents=True)
         snapshot.mkdir(parents=True)
         r = self.run_script("bash", "-ec", 'source scripts/config.sh; source scripts/qwen4-model.sh; '
-                            'printf "%s\\n" "${MODEL_MOUNTS[1]}" "${QWEN4_VIEW_ARGS[-2]}"', MODEL_DIR=str(snapshot))
+                            'printf "%s\\n" "${MODEL_MOUNTS[1]}" "${QWEN4_VIEW_ARGS[-2]}"',
+                            MODEL_DIR=str(snapshot), QWEN4_PROFILE="fast-1m")
         self.assertEqual(r.returncode, 0, r.stderr)
         mount, src = r.stdout.splitlines()
         self.assertEqual(next(csv.reader([mount])), ["type=bind", f"src={cache}", "dst=/weights", "readonly"])
@@ -416,11 +533,11 @@ esac
         self.assertIn("omit --image-only", r.stderr)
         self.assertFalse((self.home / "docker.calls").exists())
 
-    def test_qwen4_full_native_window_with_two_fixed_streams(self):
+    def test_fast_1m_full_native_window_with_two_fixed_streams(self):
         for args, env in (((), {}), (("--context=1048576",), {}),
                           (("--context", "1048576"), {})):
             with self.subTest(args=args):
-                r = self.run_script("bash", "start.sh", *args, DRY_RUN="1", **env)
+                r = self.run_script("bash", "start.sh", *args, QWEN4_PROFILE="fast-1m", DRY_RUN="1", **env)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertIn("2 at once · 1048576-token window", r.stdout)
                 self.assertIn("--port 8888", r.stdout)
@@ -441,7 +558,8 @@ esac
                 self.assertIn("context", r.stderr.lower())
 
     def test_auto_parallel_uses_one_window_for_preflight_and_keeps_native_auto(self):
-        for args, expected in (((), 77), (("--parallel", "3"), 107)):
+        self.install_drafter_fixture()
+        for args, expected in (((), 70), (("--parallel", "3"), 86)):
             with self.subTest(args=args):
                 r = self.run_script("bash", "start.sh", *args, PARALLEL="auto", PREPARE="0", DRY_RUN="1")
                 self.assertEqual(r.returncode, 0, r.stderr)
@@ -450,16 +568,17 @@ esac
                 self.assertIn(f"needs ~{expected}", r.stdout + r.stderr)
         r = self.run_script("bash", "-euc", "source scripts/config.sh; mem_need_gib", PARALLEL="auto")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.strip(), "77")
+        self.assertEqual(r.stdout.strip(), "70")
 
     def test_low_memory_message_gives_the_one_stream_budget(self):
+        self.install_drafter_fixture()
         awk = self.home / "awk"
         awk.write_text('#!/bin/sh\ncase "$1" in *MemAvailable*) echo 19;; *) exec /usr/bin/awk "$@";; esac\n')
         awk.chmod(0o755)
         r = self.run_script("bash", "start.sh", PREPARE="0", DRY_RUN="1")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("needs ~92", r.stderr)
-        self.assertIn("one stream needs ~77 GiB", r.stderr)
+        self.assertIn("needs ~94", r.stderr)
+        self.assertIn("one stream needs ~70 GiB", r.stderr)
 
 
 if __name__ == "__main__":

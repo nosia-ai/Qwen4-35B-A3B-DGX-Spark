@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
-  - name: I want help using this model kit on my own hardware.
-    url: https://x.com/MiaAI_lab
-    about: Ask questions about setting this up on a different box, or about how a particular piece of this kit works.
+  - name: Nosia's DGX Spark setup guide
+    url: https://github.com/nosia-ai/nosia-qwen4-spark/blob/main/docs/serving.md
+    about: Find a serving profile, check its memory budget and verify your setup.
+  - name: nosia-ai on X
+    url: https://x.com/nosia_ai
+    about: Follow Nosia AI for project updates.

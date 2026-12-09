@@ -24,6 +24,16 @@ die()  { printf '%s[%s] ERROR:%s %s\n' "$(_c 2 '1;31')" "$(basename "$0")" "$(_c
 # Accept existing Qwen4 configurations, but never silently substitute a different model.
 [[ "${CHECKPOINT:-fp8}" == fp8 ]] || die "CHECKPOINT=$CHECKPOINT is unsupported; this recipe serves only Qwen/Qwen4-35B-A3B-FP8"
 [[ "${ABLIT:-0}" == 0 ]] || die "ABLIT=$ABLIT is unsupported; this recipe serves the official Qwen4 weights"
+# The launcher and publisher use the same local Docker config digest for the measured binary.
+NOSIA_V4_QUALIFIED_ID=sha256:d8505b97e5e6c0829c14a6ac9746c80ce36ea76c7ca65c2a29553bbd8b6d529d
+# The default launch is the measured Nosia v4 configuration. Explicit profiles keep
+# their own geometry. The source-image tools still build fast-1m unless asked otherwise.
+if [[ -z "${QWEN4_PROFILE:-}" && "${1:-}" != --source-image ]]; then
+  QWEN4_PROFILE=dflash2-1m
+  : "${PARALLEL:=4}" "${CONTEXT:=524288}"
+  # An explicitly empty pin selects v3, including when it overrides .env.
+  : "${NOSIA_V4_IMAGE=$NOSIA_V4_QUALIFIED_ID}"
+fi
 QWEN4_PROFILE="${QWEN4_PROFILE:-fast-1m}"
 _id=Qwen/Qwen4-35B-A3B-FP8
 _rev=4d35041fcd017a5608bd83bb65388757919d029c
@@ -138,6 +148,8 @@ FFMPEG_SHA256=8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
 TF_RELEASE_VERSION=1.2.7
 TF_RELEASE_AARCH64_SHA256=250b7cd3d1aa2685cbf011f501c4f10bbff44c6ccd876dc63a7a4bbf337ed01b
 TF_TAG="v1.2.7-${TF_REF:0:7}"
+nosia_v4_image=
+[[ -n "${IMAGE:-}" ]] || nosia_v4_image="${NOSIA_V4_IMAGE:-}"
 IMAGE="${IMAGE:-${_image}:${TF_TAG}}"
 _recipe_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 RECIPE_PATCHES=("$_recipe_root"/patches/*.patch "$_recipe_root"/patches/qwen4/*.patch)

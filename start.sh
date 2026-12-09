@@ -3,11 +3,13 @@
 # Runs scripts/prepare.sh when needed, waits for the OpenAI API on port 8888, then sends a chat request.
 #
 # Usage: ./start.sh [restart] [extra tensorfold-native serve args]
-#   ./start.sh                         # two 1,048,576-token windows, FP8 KV, MXFP8 projections, vision and MTP
+#   ./start.sh                         # Nosia v4: DFlash2 Marlin, four 524,288-token windows, FP8 KV, port 8888
 #   PARALLEL=auto ./start.sh           # let TensorFold admit up to eight streams that fit
 #   ./start.sh restart                 # stop, then start again; the new arguments are checked before stopping
-#   QWEN4_PROFILE=nvfp4-1m ./start.sh restart  # opt in to in-memory 4-bit requantization of the local FP8 weights
-#   QWEN4_PROFILE=dflash2-1m ./start.sh restart # same NVFP4 target with the pinned local DFlash2 drafter
+#   QWEN4_PROFILE=nvfp4-1m ./start.sh restart  # NVFP4 target with MTP instead of the DFlash2 drafter
+#   NOSIA_V4_IMAGE= ./start.sh restart  # v3: four lanes on the base DFlash2 image
+#   QWEN4_PROFILE=dflash2-1m PARALLEL=2 CONTEXT=1048576 ./start.sh restart  # two full windows, base DFlash2
+#   QWEN4_PROFILE=fast-1m PARALLEL=2 CONTEXT=1048576 ./start.sh restart     # original block-FP8 MTP profile
 #   QWEN4_PROFILE=fp8-mtp-c8 ./start.sh restart # eight 147,456-token windows, official weight precision and BF16 KV
 #   ./start.sh restart --parallel 2 --context 131072
 #   CONTEXT=131072 ./start.sh restart  # a shorter window leaves more of the KV pool to the other streams
@@ -16,16 +18,17 @@
 # Extra arguments go to tensorfold-native serve after the defaults, so they win.
 # Settings, from the environment or ./.env (scripts/config.sh):
 #   serving  CONTEXT, PARALLEL, MAX_TOKENS, THINKING, DRAFTS, TEMPERATURE, TOP_P, TOP_K, SERVED_NAME, HOST, PORT
-#   files    MODEL_DIR (local official Qwen4 checkpoint), DFLASH2_DIR (optional local drafter), KERNEL_CACHE, STATE_DIR
+#   files    MODEL_DIR (local official Qwen4 checkpoint), DFLASH2_DIR (RadixArk drafter for DFlash2), KERNEL_CACHE, STATE_DIR
 #   vision   VISION (0|1), VISION_URLS (0|1, public https media), PDF (0|1, PDF document parts through the engine's PDFium),
 #            VIDEO (0|1, video parts; puts the image's libtfvideo.so, FFmpeg 9.0.2, on the loader's path)
 #   image    IMAGE, TF_REPO, TF_REF, ZIG_VERSION, BASE_IMAGE, GHCR_IMAGE, CONTAINER_NAME
+#            NOSIA_V4_IMAGE defaults to the measured local image ID on a plain launch; an explicit IMAGE wins.
 #   setup    PREPARE (auto | 1 | 0), PULL, FOREGROUND=1, WAIT_TIMEOUT, DRY_RUN=1, MEM_NEED_GIB, MEM_CHECK=0
 #   engine   every TENSORFOLD_* and TF_FLASHNEXT_* variable goes into the container
 #            (TENSORFOLD_API_KEY by name only). KV_DTYPE is fp8 or bf16. VISION=1 passes --vision (image and video).
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-source ./scripts/config.sh
+source ./scripts/config.sh --serve
 
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 WAIT_TIMEOUT="${WAIT_TIMEOUT:-1800}"
@@ -91,6 +94,16 @@ KV_DTYPE=$(arg_value --kv-cache)
 if [[ "$QWEN4_PROFILE" == dflash2-1m && "$effective_parallel" == 4 && "$effective_context" == 524288 &&
       "$KV_DTYPE" == fp8 && -z "$(arg_value --prompt-precision)" ]]; then
   export TF_FLASHNEXT_PROMPT_FP4_TC="${TF_FLASHNEXT_PROMPT_FP4_TC:-2}"
+  if [[ -n "$nosia_v4_image" && "$DRAFT_KIND" == DFlash2 && "$TF_FLASHNEXT_PROMPT_FP4_TC" == 2 &&
+        "${TF_FLASHNEXT_DFLASH_MARLIN:-1}" == 1 ]]; then
+    [[ "$nosia_v4_image" =~ ^sha256:[0-9a-f]{64}$ ]] || die "NOSIA_V4_IMAGE must be a local image ID (sha256:...)"
+    [[ "${TF_FLASHNEXT_PREFILL_NVFP4_LT:-0}" == 0 ]] || die "Nosia v4 uses the baseline target prefill"
+    IMAGE="$nosia_v4_image"
+    PREPARE=0  # Run the measured binary; prepare.sh builds the base recipe.
+    KERNEL_CACHE="$KERNEL_CACHE/nosia-v4"
+    export TF_FLASHNEXT_DFLASH_MARLIN=1
+    SERVE_ARGS+=(--prompt-cache-gib 17.4)
+  fi
 fi
 case "$QWEN4_PROFILE:${TF_FLASHNEXT_PROMPT_FP4_TC:-0}" in
   dflash2-1m:1|nvfp4-1m:1) QUANT_LABEL+=", FP4 activations on routed gate/up" ;;
@@ -115,7 +128,7 @@ echo
 banner
 streams_label="$effective_parallel at once"
 [[ "${effective_parallel,,}" != auto ]] || streams_label="up to 8 streams (auto)"
-printf '\n%s  Mia'"'"'s TensorFold Start Script%s\n' "$M" "$R"
+printf '\n%s  Nosia AI · TensorFold on DGX Spark%s\n' "$M" "$R"
 printf '%s  %s · %s · %s-token window · %s KV · vision %s · drafts %s · port %s%s\n\n' "$D" "$MODEL_ID" \
   "$streams_label" "$effective_context" "$KV_DTYPE" \
   "$( [[ "$VISION" == 1 ]] && echo on || echo off)" \
@@ -137,16 +150,16 @@ if (( ! DRY )) && [[ "$MODE" == start ]] && running; then
 fi
 
 step 1 "Setup: image and checkpoint"
-source ./scripts/qwen4-model.sh
 prepared_now=0
 if [[ ! -s "$MODEL_DIR/config.json" && $DRY -eq 0 ]]; then
   die "missing or empty $MODEL_DIR/config.json; check MODEL_DIR or finish the download; no server was stopped"
 fi
+source ./scripts/qwen4-model.sh "$DRY"
 if [[ "${PREPARE:-auto}" == 1 || ( "${PREPARE:-auto}" != 0 && "$(prepared_state 2>/dev/null)" != "$(cat "$PREPARED_MARKER" 2>/dev/null)" ) ]]; then
   if (( DRY )); then log "DRY_RUN: scripts/prepare.sh would run now"
   else
     log "Not ready yet: running scripts/prepare.sh"
-    ./scripts/prepare.sh
+    QWEN4_PROFILE="$QWEN4_PROFILE" ./scripts/prepare.sh
     prepared_now=1
   fi
 else
@@ -156,7 +169,18 @@ why="scripts/prepare.sh did not"; [[ "${PREPARE:-auto}" == 0 ]] && why="PREPARE=
 (( DRY )) && why="DRY_RUN: scripts/prepare.sh would"
 missing() { if (( DRY )); then warn "$1"; else die "$1"; fi; }
 have_image=1
-docker image inspect "$IMAGE" >/dev/null 2>&1 || { have_image=0; missing "image $IMAGE missing: $why build it"; }
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  have_image=0
+  if [[ "$IMAGE" == "$nosia_v4_image" ]]; then
+    load_hint="'docker image load -i nosia-v4.tar'"
+    if [[ "$IMAGE" == "$NOSIA_V4_QUALIFIED_ID" ]]; then
+      load_hint="'docker pull ghcr.io/nosia-ai/qwen4-tensorfold:v4' or $load_hint"
+    fi
+    missing "Nosia v4 image $IMAGE is not loaded. Run $load_hint (see README.md)."
+  else
+    missing "image $IMAGE missing: $why build it"
+  fi
+fi
 if (( have_image )); then
   kernels=$(docker image inspect -f '{{index .Config.Labels "tf.kernels"}}' "$IMAGE" 2>/dev/null || true)
   [[ "$kernels" == embedded ]] || missing "$IMAGE is not an image of this recipe (tf.kernels=${kernels:-?}): scripts/prepare.sh --rebuild"

@@ -3,7 +3,7 @@
   "model": "tensorfold/Qwen4-35B-A3B-FP8",
   "providers": {
     "tensorfold": {
-      "name": "TensorFold on DGX Spark",
+      "name": "Nosia AI · TensorFold on DGX Spark",
       "package": "@opencode/ai/providers/openai-compatible",
       "env": ["TENSORFOLD_API_KEY"],
       "settings": {

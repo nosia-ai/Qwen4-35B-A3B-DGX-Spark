@@ -39,7 +39,7 @@
          `docker logs qwen4-35b-a3b-tf 2>&1 | grep -E "streams at once|serving"`
       * `tools/bench.py`, `tools/needle.py`, `tools/toolcheck.py` against the running server
       * if behavior changed, the measured numbers with the new settings, stating
-        which configuration they came from (see README "Performance")
+        which configuration they came from (see docs/qwen4-fp8.md)
 
     If you changed a patch, confirm replies are byte-identical to before: the same
     prompt with a fixed "seed" (and temperature 0), or "draft": false for TensorFold's
@@ -53,7 +53,7 @@
 
 <!--
 
-    Thanks for contributing to Mia's AI Lab!
+    Thanks for improving Nosia's Qwen4 recipe for DGX Spark!
 
     Before you file this pull request, please follow the items on this checklist and
     put an x in each of the boxes, like this: [x].
@@ -64,6 +64,6 @@
 - [ ] My pull request has a sound title and description (not something vague like `Update README.md`).
 - [ ] My change is reproducible and verified (script syntax check, `scripts/prepare.sh`, a launch, or a re-measurement).
 - [ ] A patch change keeps every reply byte-identical, and I said how I checked it.
-- [ ] I updated the README and/or `scripts/config.sh` if a setting, default, or measured number changed.
-- [ ] If my change affects memory, I checked the startup estimate still fits the budget at the default 2 × 1,048,576 tokens with FP8 KV.
+- [ ] I updated the relevant guide in `docs/`, the README or `scripts/config.sh` if a setting, default or measured number changed.
+- [ ] If my change affects memory, I checked the startup estimate for the default 4 × 524,288 tokens with FP8 KV and the 2 × 1,048,576 fallback.
 - [ ] Defaults in `scripts/config.sh` still work out of the box; a new setting has a sane fallback like the existing ones.

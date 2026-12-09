@@ -6,11 +6,8 @@ labels: "enhancement"
 assignees: ""
 ---
 
-<!-- Thank you for using this model kit!
-
-     If you are looking for support, please check the README and scripts/config.sh first,
-     or reach out on X:
-      * https://x.com/MiaAI_lab
+<!-- Thanks for helping improve Nosia's Qwen4 recipe. Current serving profiles and
+     measurements are in https://github.com/nosia-ai/nosia-qwen4-spark/blob/main/docs/qwen4-fp8.md
 
      If you want to propose an improvement to something that already exists, fill
      out the template below. For something that does not exist at all, please use
@@ -41,7 +38,7 @@ assignees: ""
 
 <!--
      This kit lives or dies on measured numbers, so please include them where you
-     can. The README records results in this shape:
+     can. See docs/qwen4-fp8.md for results in this shape:
 
        * prefill tok/s and TTFT, and decode tok/s for one or two concurrent requests
          measured with tools/bench_streams.py

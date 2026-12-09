@@ -1,5 +1,6 @@
 # Sourced by prepare.sh and start.sh after config.sh.
 # Build the same read-only model view for offline verification and serving.
+# start.sh passes 1 for a dry run, which can preview mounts before the download.
 MODEL_ARG=/tmp/qwen4-model
 _mount_root=$MODEL_DIR
 _model_src=/weights
@@ -14,13 +15,17 @@ MODEL_MOUNTS=(--mount "type=bind,\"src=${_mount_root//\"/\"\"}\",dst=/weights,re
 drafter_check=()
 if [[ "$DRAFT_KIND" == DFlash2 ]]; then
   for _file in config.json model.safetensors; do
-    _path=$(realpath -e -- "$DFLASH2_DIR/$_file") && [[ -f "$_path" && -r "$_path" ]] ||
-      die "missing or unreadable $_file in DFLASH2_DIR=$DFLASH2_DIR"
+    if [[ ! -f "$DFLASH2_DIR/$_file" || ! -r "$DFLASH2_DIR/$_file" ]]; then
+      _missing="missing or unreadable $_file in DFLASH2_DIR=$DFLASH2_DIR"
+      [[ "${1:-}" == 1 ]] || die "$_missing"
+      warn "DRY_RUN: $_missing"
+    fi
+    _path=$(realpath -m -- "$DFLASH2_DIR/$_file")
     # A Hub snapshot links to blobs outside its directory. Bind just these two resolved files.
     MODEL_MOUNTS+=(--mount "type=bind,\"src=${_path//\"/\"\"}\",dst=/drafter/$_file,readonly")
   done
   drafter_check=(--drafter /drafter)
-  unset _file _path
+  unset _file _path _missing
 fi
 QWEN4_VIEW_ARGS=(-ec 'src=$1; view=$2; shift 2
   mkdir -p "$view"

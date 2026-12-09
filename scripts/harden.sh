@@ -18,7 +18,7 @@
 # engine looks, and the Python verifier for the local checkpoint still runs.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
-source ./scripts/config.sh
+source ./scripts/config.sh --source-image
 
 docker image inspect "$IMAGE" >/dev/null 2>&1 || die "image $IMAGE missing, run scripts/prepare.sh first"
 [[ "$(docker image inspect -f '{{index .Config.Labels "tf.kernels"}}' "$IMAGE")" == embedded ]] ||

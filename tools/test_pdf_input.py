@@ -6,7 +6,7 @@ pypdfium2 aarch64 wheel, so a pin that no longer matches the wheel, a build that
 that reaches the server without an opt-in are all things this checks offline.
 
 Runs start.sh's own PDF lines in a bash subshell with a stubbed `die`; reads scripts/config.sh, scripts/prepare.sh,
-start.sh and README.md. No Docker, no GPU, no network.
+start.sh and docs/serving.md. No Docker, no GPU, no network.
 
 Usage: tools/test_pdf_input.py
 """
@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CONFIG = (ROOT / "scripts" / "config.sh").read_text(encoding="utf-8")
 PREPARE = (ROOT / "scripts" / "prepare.sh").read_text(encoding="utf-8")
 START = (ROOT / "start.sh").read_text(encoding="utf-8")
-README = (ROOT / "README.md").read_text(encoding="utf-8")
+GUIDE = (ROOT / "docs" / "serving.md").read_text(encoding="utf-8")
 
 failures: list[str] = []
 
@@ -115,14 +115,14 @@ if pdf_lines and validator:
     rc, out = serve_args("1", "0")
     check("PDF=1 without VISION=1 is refused", [] if rc == 3 else [f"rc={rc} args={out!r}, expected a refusal"])
 
-# ---- README says what it does and what the engine says when it is off ------------------------
+# ---- the guide says what it does and what the engine says when it is off ---------------------
 
 check(
-    "README documents the PDF opt-in",
-    ([] if "PDF=1 ./start.sh restart" in README else ["no `PDF=1 ./start.sh restart` instruction"])
-    + ([] if "--vision-pdf" in README else ["the README never names --vision-pdf"])
-    + ([] if "PDF inputs are off on this server" in README else ["the README does not quote the engine's refusal when the opt-in is off"])
-    + ([] if re.search(r"^\| `PDF` \| `0` \|", README, re.M) else ["the Configuration table has no PDF row"]),
+    "serving guide documents the PDF opt-in",
+    ([] if "PDF=1 ./start.sh restart" in GUIDE else ["no `PDF=1 ./start.sh restart` instruction"])
+    + ([] if "--vision-pdf" in GUIDE else ["the guide never names --vision-pdf"])
+    + ([] if "PDF inputs are off on this server" in GUIDE else ["the guide does not quote the engine's refusal when the opt-in is off"])
+    + ([] if re.search(r"^\| `PDF` \| `0` \|", GUIDE, re.M) else ["the Configuration table has no PDF row"]),
 )
 
 if failures:
